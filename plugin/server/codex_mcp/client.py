@@ -1,0 +1,2033 @@
+"""Persistent official OpenAI Codex app-server client."""
+
+from __future__ import annotations
+
+import atexit
+from collections import deque
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
+import json
+import os
+from pathlib import Path
+from queue import Empty, Queue
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from typing import Any
+import uuid
+
+from codex_mcp.__version__ import __version__
+from codex_mcp.dispatch_guard import (
+    prepare_dispatch_prompt,
+    sanitize_auth_audit,
+    validate_user_authorization,
+)
+from codex_mcp.discovery import find_codex_exe, read_codex_defaults
+from codex_mcp.git_audit import create_pre_dispatch_snapshot, compute_git_delta, get_git_branch, get_git_status_map, _git_root
+from codex_mcp.handoff_reader import read_handoffs
+from codex_mcp.paths import data_file, legacy_config_dir, plugin_data_dir, resolve_ui_dist
+from codex_mcp.providers import ProviderManager, ProviderStore
+from codex_mcp.settings import SettingsStore
+from codex_mcp.telemetry import TelemetryStore, _normalize_token_usage
+from codex_mcp.thread_items import _describe_thread_item
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_SYNC_WAIT_SEC = 120.0
+MAX_SAFE_WAIT_SEC = 150.0
+MAX_FINISHED_JOBS = 200
+SESSION_TTL_SEC = 86_400
+MAX_PERSISTED_SESSIONS = 80
+_ACTIVE_JOB_STATES = {"queued", "running", "cancelling"}
+_CALL_METADATA = ("call_id", "git_branch", "git_snapshot_ref", "show_inline_card", "auth_audit")
+_ASTRA_MODEL_RE = re.compile(r"(?:^|[-_/.])astra(?:$|[-_/.])")
+
+
+def _is_astra_model(
+    model_name: str | None,
+    configured_astra_model: str | None = None,
+    configured_sol_model: str | None = None,
+) -> bool:
+    if not isinstance(model_name, str):
+        return False
+    cleaned = model_name.strip().lower()
+    if not cleaned:
+        return False
+    sol = configured_sol_model.strip().lower() if isinstance(configured_sol_model, str) else ""
+    if sol and cleaned == sol:
+        return False
+    astra = configured_astra_model.strip().lower() if isinstance(configured_astra_model, str) else ""
+    if astra and cleaned == astra:
+        return True
+    return bool(_ASTRA_MODEL_RE.search(cleaned))
+
+
+def _is_temp_ask_cwd(cwd: str | None) -> bool:
+    if not cwd:
+        return True
+    return Path(cwd).name.startswith("codex-mcp-ask-")
+
+
+def _extract_project_name(cwd: str | None) -> str:
+    if _is_temp_ask_cwd(cwd):
+        return ""
+    assert cwd is not None
+    root = _git_root(cwd)
+    return Path(root or cwd).name or os.path.basename(os.path.normpath(cwd))
+
+
+def _validate_wait(value: float, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= MAX_SAFE_WAIT_SEC:
+        raise ValueError(f"Parameter '{name}' must be a number between 0 and {MAX_SAFE_WAIT_SEC:g}.")
+    return float(value)
+
+
+def _resolve_sync_wait(sync_wait_sec: float | None) -> float:
+    if sync_wait_sec is None:
+        raw = os.environ.get("CODEX_MCP_SYNC_WAIT_SEC", "").strip()
+        try:
+            sync_wait_sec = float(raw) if raw else DEFAULT_SYNC_WAIT_SEC
+        except ValueError:
+            raise ValueError("CODEX_MCP_SYNC_WAIT_SEC must be a number between 0 and 150.") from None
+    return _validate_wait(sync_wait_sec, "sync_wait_sec")
+
+
+def _resolve_timeout(explicit: float | None, fallback: float) -> float:
+    if explicit is not None:
+        return max(10.0, float(explicit))
+    raw = os.environ.get("CODEX_DEFAULT_TIMEOUT_SEC", "").strip()
+    if raw:
+        try:
+            parsed = float(raw)
+            if parsed >= 10.0:
+                return parsed
+        except ValueError:
+            pass
+    return fallback
+
+
+class _JobCancelledError(Exception):
+    pass
+
+
+class _PendingRequest:
+    def __init__(self) -> None:
+        self.event = threading.Event()
+        self.response: dict[str, Any] | None = None
+
+
+_OFFICIAL_TOOL_ITEM_TYPES = frozenset({
+    "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall",
+    "webSearch", "imageView", "imageGeneration", "collabAgentToolCall",
+})
+_SAFE_RESULT_METADATA_KEYS = frozenset({
+    "status", "call_id", "job_id", "thread_id", "turn_id", "model", "reasoning_effort", "sandbox",
+    "cwd", "duration_ms", "elapsed_ms", "token_usage", "provider", "provider_kind", "project",
+    "session_key", "tool_calls_count", "changed_files", "git_branch", "git_snapshot_ref", "git_root",
+    "show_inline_card", "handoff", "next_action", "tool", "auth_audit",
+})
+_SAFE_JOB_METADATA_KEYS = frozenset({
+    "job_id", "call_id", "tool", "status", "model", "reasoning_effort", "sandbox", "cwd",
+    "thread_id", "turn_id", "provider", "provider_kind", "project", "session_key",
+    "git_branch", "git_snapshot_ref", "show_inline_card", "started_at", "finished_at",
+    "duration_ms", "elapsed_ms", "timeout_sec", "result", "steps", "progress_note", "error",
+    "auth_audit",
+})
+
+
+def _sanitize_job_record(record: dict[str, Any]) -> dict[str, Any]:
+    cleaned = {k: v for k, v in record.items() if k in _SAFE_JOB_METADATA_KEYS}
+    cleaned["progress_note"] = ""
+    cleaned["error"] = None
+    if cleaned.get("auth_audit") is not None:
+        cleaned["auth_audit"] = sanitize_auth_audit(cleaned.get("auth_audit"), include_content=False)
+    raw_steps = record.get("steps")
+    cleaned["steps"] = (
+        [
+            {
+                "id": step.get("id") if isinstance(step.get("id"), str) else None,
+                "kind": str(step.get("kind") or "step"),
+                "label": str(step.get("kind") or "step"),
+                "status": str(step.get("status") or "done"),
+                "duration_ms": step.get("duration_ms") if isinstance(step.get("duration_ms"), (int, float)) and not isinstance(step.get("duration_ms"), bool) else None,
+                "ts": str(step.get("ts") or ""),
+            }
+            for step in raw_steps
+            if isinstance(step, dict)
+        ]
+        if isinstance(raw_steps, list)
+        else []
+    )
+    raw_result = record.get("result")
+    if isinstance(raw_result, dict):
+        cleaned["result"] = {
+            k: v for k, v in raw_result.items() if k in _SAFE_RESULT_METADATA_KEYS
+        }
+        if cleaned["result"].get("auth_audit") is not None:
+            cleaned["result"]["auth_audit"] = sanitize_auth_audit(cleaned["result"].get("auth_audit"), include_content=False)
+    elif "result" in record:
+        cleaned["result"] = {}
+    return cleaned
+
+
+class CodexAppServerClient:
+    """Thread-safe persistent wrapper around official `codex app-server --stdio`."""
+
+    def __init__(self, codex_exe: str | None = None, *, data_dir: Path | str | None = None) -> None:
+        self._explicit_exe = codex_exe
+        self._resolved_exe: str | None = None
+        self._proc: subprocess.Popen[str] | None = None
+        self._lifecycle_lock = threading.Lock()
+        self._write_lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._next_id = 1
+        self._pending: dict[int, _PendingRequest] = {}
+        self._thread_queues: dict[str, Queue[dict[str, Any] | None]] = {}
+        self._threads: dict[str, dict[str, Any]] = {}
+        self._session_threads: dict[str, str] = {}
+        self._session_meta: dict[str, dict[str, Any]] = {}
+        self._loaded_sessions_path: Path | None = None
+        self._thread_locks: dict[str, threading.Lock] = {}
+        self._thread_lock_users: dict[str, int] = {}
+        self._stderr_tail: deque[str] = deque(maxlen=60)
+        self._stderr_thread: threading.Thread | None = None
+        self._job_slots = threading.BoundedSemaphore(16)
+        self._codex_gate = threading.Condition()
+        self._codex_waiters: deque[object] = deque()
+        self._active_codex_tasks = 0
+        self._workspace_locks: dict[str, tuple[threading.Lock, int]] = {}
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._job_events: dict[str, threading.Event] = {}
+        self._finished_jobs: deque[str] = deque()
+        self._job_progress_sinks: dict[str, dict[object, Callable[[str], None]]] = {}
+        self._user_agent: str | None = None
+        self._account: dict[str, Any] = {}
+        self._ask_cwd: str | None = None
+        self._worker_threads: set[threading.Thread] = set()
+        self._quota_cache: tuple[float, dict[str, Any]] | None = None
+        self._quota_refreshing = False
+        self.data_dir = plugin_data_dir(data_dir)
+        self.settings = SettingsStore(data_dir=self.data_dir)
+        self.telemetry = TelemetryStore(
+            data_dir=self.data_dir,
+            retention_getter=lambda: self.settings.get_int("detail_retention_limit", 100),
+        )
+        legacy = legacy_config_dir()
+        provider_name = "codex-mcp-providers.json"
+        if self.data_dir is None:
+            self.providers = ProviderManager(telemetry=self.telemetry)
+        else:
+            provider_path = data_file("CODEX_PROVIDERS_FILE", provider_name, self.data_dir)
+            fallback = None if os.environ.get("CODEX_PROVIDERS_FILE", "").strip() else legacy / provider_name
+            self.providers = ProviderManager(
+                store=ProviderStore(provider_path, fallback_path=fallback),
+                telemetry=self.telemetry,
+                sessions_path=data_file("CODEX_EXT_SESSIONS_FILE", "codex-mcp-ext-sessions.json", self.data_dir),
+            )
+        state_dir = self.data_dir or self.telemetry.path.parent
+        quota_name = "codex-mcp-quota-cache.json"
+        self._quota_cache_path = data_file("CODEX_QUOTA_CACHE_FILE", quota_name, state_dir)
+        quota_source = self._quota_cache_path
+        if self.data_dir and not quota_source.exists() and not os.environ.get("CODEX_QUOTA_CACHE_FILE", "").strip():
+            quota_source = legacy / quota_name
+        self._load_quota_disk_cache(quota_source)
+        self._jobs_path = data_file("CODEX_JOBS_FILE", "codex-mcp-jobs.json", state_dir)
+        self._restore_jobs()
+        atexit.register(self.shutdown)
+
+    def _restore_jobs(self) -> None:
+        try:
+            records = json.loads(self._jobs_path.read_text(encoding="utf-8"))
+            for job in records[-200:]:
+                if not isinstance(job, dict) or not job.get("job_id"):
+                    continue
+                if not self.telemetry.include_content:
+                    job = _sanitize_job_record(job)
+                if job.get("status") in _ACTIVE_JOB_STATES:
+                    job["status"] = "interrupted"
+                    job["error"] = (
+                        "Service restarted; execution outcome is unknown. Inspect the workspace before retrying."
+                        if self.telemetry.include_content
+                        else None
+                    )
+                job["started_at"] = time.monotonic()
+                job["finished_at"] = job["started_at"]
+                job["exception"] = None
+                self._jobs[job["job_id"]] = job
+                event = self._job_events[job["job_id"]] = threading.Event()
+                event.set()
+                self._finished_jobs.append(job["job_id"])
+        except (OSError, ValueError, TypeError, KeyError):
+            self._jobs.clear()
+            self._job_events.clear()
+            self._finished_jobs.clear()
+
+    def _save_jobs_locked(self) -> None:
+        try:
+            self._jobs_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self._jobs_path.with_suffix(".tmp")
+            records = []
+            for job in self._jobs.values():
+                record = {k: v for k, v in job.items() if k != "exception"}
+                if not self.telemetry.include_content:
+                    record = _sanitize_job_record(record)
+                records.append(record)
+            temporary.write_text(json.dumps(records, ensure_ascii=True), encoding="utf-8")
+            temporary.replace(self._jobs_path)
+        except OSError as exc:
+            raise RuntimeError(f"Cannot persist task records: {exc}") from exc
+
+    @property
+    def codex_exe(self) -> str:
+        if not self._resolved_exe or not os.path.isfile(self._resolved_exe):
+            self._resolved_exe = find_codex_exe(self._explicit_exe)
+        return self._resolved_exe
+
+    def _get_ask_cwd(self) -> str:
+        with self._state_lock:
+            if not self._ask_cwd or not os.path.isdir(self._ask_cwd):
+                self._ask_cwd = tempfile.mkdtemp(prefix="codex-mcp-ask-")
+            return self._ask_cwd
+
+    def _allow_api_key(self) -> bool:
+        return os.environ.get("CODEX_ALLOW_API_KEY", "").strip().lower() in {"1", "true", "yes"}
+
+    def _persist_threads(self) -> bool:
+        raw = os.environ.get("CODEX_PERSIST_THREADS", "").strip().lower()
+        if raw:
+            return raw in {"1", "true", "yes"}
+        return not self.settings.get_bool("ephemeral_threads", True)
+
+    @staticmethod
+    def _session_scope_key(provider_id: str, cwd: str | None, session_key: str) -> str:
+        if _is_temp_ask_cwd(cwd):
+            canonical_cwd = ""
+        else:
+            assert cwd is not None
+            canonical_cwd = os.path.normcase(os.path.realpath(_git_root(cwd) or cwd))
+        return f"{provider_id}|{canonical_cwd}|{session_key.strip()}"
+
+    def _resolve_sessions_path(self) -> Path:
+        return data_file("CODEX_SESSIONS_FILE", "codex-mcp-sessions.json", self.data_dir or self.telemetry.path.parent)
+
+    def _ensure_sessions_loaded_locked(self) -> None:
+        target = self._resolve_sessions_path()
+        if self._loaded_sessions_path == target:
+            return
+        switching = self._loaded_sessions_path is not None
+        self._loaded_sessions_path = target
+        if switching:
+            self._session_threads.clear()
+            self._session_meta.clear()
+        if not target.is_file():
+            return
+        try:
+            raw = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        entries = raw.get("sessions") if isinstance(raw, dict) else None
+        if not isinstance(entries, dict):
+            return
+        now = time.time()
+        for sk, meta in entries.items():
+            if not isinstance(sk, str) or not isinstance(meta, dict):
+                continue
+            tid = meta.get("thread_id")
+            if not isinstance(tid, str) or not tid:
+                continue
+            updated_at = float(meta.get("updated_at") or 0.0)
+            if updated_at and (now - updated_at) > SESSION_TTL_SEC:
+                continue
+            self._session_threads.setdefault(sk, tid)
+            self._session_meta.setdefault(
+                sk,
+                {
+                    "thread_id": tid,
+                    "updated_at": updated_at,
+                    "ephemeral": bool(meta.get("ephemeral", True)),
+                },
+            )
+
+    def _save_sessions_locked(self) -> None:
+        target = self._resolve_sessions_path()
+        self._loaded_sessions_path = target
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            ordered = sorted(
+                self._session_meta.items(),
+                key=lambda kv: float(kv[1].get("updated_at") or 0.0),
+            )
+            trimmed = dict(ordered[-MAX_PERSISTED_SESSIONS:])
+            tmp = target.with_suffix(".tmp")
+            tmp.write_text(
+                json.dumps({"version": 1, "sessions": trimmed}, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            tmp.replace(target)
+        except OSError:
+            pass
+
+    def _build_env(self) -> dict[str, str]:
+        if self._allow_api_key():
+            return dict(os.environ)
+        return {
+            k: v
+            for k, v in os.environ.items()
+            if k.upper() not in {"OPENAI_API_KEY", "CODEX_API_KEY"}
+        }
+
+    def _send_json(self, payload: dict[str, Any]) -> None:
+        line = json.dumps(payload, ensure_ascii=True)
+        with self._write_lock:
+            proc = self._proc
+            if proc is None or proc.stdin is None or proc.poll() is not None:
+                raise self._app_server_error("Codex app-server process is not running.")
+            try:
+                proc.stdin.write(line + "\n")
+                proc.stdin.flush()
+            except (OSError, ValueError) as exc:
+                raise self._app_server_error("Codex app-server connection closed while writing.") from exc
+
+    def _app_server_error(self, message: str, stderr_tail: deque[str] | None = None) -> RuntimeError:
+        with self._state_lock:
+            tail = "\n".join(self._stderr_tail if stderr_tail is None else stderr_tail)
+        if tail:
+            message += f"\nCodex app-server stderr:\n{tail}"
+        return RuntimeError(message)
+
+    def _read_stderr(self, proc: subprocess.Popen[str], tail: deque[str]) -> None:
+        assert proc.stderr is not None
+        with proc.stderr:
+            for line in proc.stderr:
+                with self._state_lock:
+                    tail.append(line.rstrip())
+
+    def _reader_loop(self, proc: subprocess.Popen[str], stderr_thread: threading.Thread) -> None:
+        try:
+            assert proc.stdout is not None
+            for raw_line in proc.stdout:
+                if self._proc is not proc:
+                    break
+                raw_line = raw_line.strip()
+                if not raw_line:
+                    continue
+                try:
+                    event = json.loads(raw_line)
+                except ValueError:
+                    continue
+
+                if "method" in event and "id" in event:
+                    try:
+                        self._send_json(
+                            {
+                                "id": event["id"],
+                                "error": {
+                                    "code": -32601,
+                                    "message": "Server requests are disabled.",
+                                },
+                            }
+                        )
+                    except RuntimeError:
+                        break
+                    continue
+
+                if "id" in event and "method" not in event:
+                    req_id = event["id"]
+                    with self._state_lock:
+                        pending = self._pending.get(req_id)
+                    if pending is not None:
+                        pending.response = event
+                        pending.event.set()
+                    continue
+
+                params = event.get("params") or {}
+                thread_id = params.get("threadId")
+                if thread_id:
+                    with self._state_lock:
+                        queue = self._thread_queues.get(thread_id)
+                    if queue is not None:
+                        queue.put(event)
+        finally:
+            stderr_thread.join(timeout=0.5)
+            with self._state_lock:
+                if self._proc is proc:
+                    self._notify_disconnected_locked()
+
+    def _notify_disconnected_locked(self) -> None:
+        for pending in self._pending.values():
+            pending.event.set()
+        for queue in self._thread_queues.values():
+            queue.put(None)
+
+    def _request(self, method: str, params: dict[str, Any], timeout_sec: float = 30.0) -> dict[str, Any]:
+        with self._state_lock:
+            req_id = self._next_id
+            self._next_id += 1
+            pending = _PendingRequest()
+            self._pending[req_id] = pending
+            stderr_tail = self._stderr_tail
+
+        try:
+            self._send_json({"id": req_id, "method": method, "params": params})
+            if not pending.event.wait(timeout=timeout_sec):
+                raise RuntimeError(f"Codex {method} timed out after {timeout_sec:.0f}s.")
+            if pending.response is None:
+                raise self._app_server_error(f"Codex app-server closed while waiting for {method}.", stderr_tail)
+            if "error" in pending.response:
+                err = pending.response["error"]
+                raise RuntimeError(f"Codex {method} failed: {err.get('message', err)}")
+            return pending.response.get("result") or {}
+        finally:
+            with self._state_lock:
+                self._pending.pop(req_id, None)
+
+    def ensure_started(self) -> None:
+        with self._lifecycle_lock:
+            if self._proc is not None and self._proc.poll() is None:
+                return
+            self._start_locked()
+
+    def _start_locked(self) -> None:
+        self._terminate_proc_locked()
+        with self._state_lock:
+            self._clear_threads_locked()
+            self._thread_queues.clear()
+            self._stderr_tail = deque(maxlen=60)
+        self._user_agent = None
+        self._account = {}
+        exe = self.codex_exe
+        env = self._build_env()
+        try:
+            proc = subprocess.Popen(
+                [exe, "app-server", "--stdio"],
+                cwd=str(Path.home()),
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+        except OSError as exc:
+            raise self._app_server_error(f"Could not start Codex app-server: {exc}") from exc
+        self._proc = proc
+        stderr_thread = threading.Thread(target=self._read_stderr, args=(proc, self._stderr_tail), daemon=True)
+        self._stderr_thread = stderr_thread
+        stderr_thread.start()
+        threading.Thread(target=self._reader_loop, args=(proc, stderr_thread), daemon=True).start()
+
+        try:
+            init_res = self._request(
+                "initialize",
+                {"clientInfo": {"name": "codex_mcp", "version": __version__}},
+                timeout_sec=20.0,
+            )
+            self._user_agent = init_res.get("userAgent")
+            self._send_json({"method": "initialized"})
+
+            acct_res = self._request("account/read", {"refreshToken": False}, timeout_sec=15.0)
+            account = acct_res.get("account") or {}
+            if not self._allow_api_key() and account.get("type") != "chatgpt":
+                raise RuntimeError(
+                    "Codex app-server did not report an active ChatGPT login. Run `codex login` first."
+                )
+            self._account = account
+        except Exception as exc:
+            self._terminate_proc_locked()
+            message = str(exc).partition("\nCodex app-server stderr:\n")[0]
+            raise self._app_server_error(message) from exc
+
+    def _terminate_proc_locked(self) -> None:
+        with self._state_lock:
+            proc = self._proc
+            self._proc = None
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            try:
+                proc.kill()
+                proc.wait(timeout=2)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        finally:
+            if self._stderr_thread is not None:
+                self._stderr_thread.join(timeout=0.5)
+                self._stderr_thread = None
+            with self._state_lock:
+                self._notify_disconnected_locked()
+            for stream in (proc.stdin, proc.stdout):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+
+    def shutdown(self) -> None:
+        with self._state_lock:
+            workers = [t for t in self._worker_threads if t is not threading.current_thread()]
+        for worker in workers:
+            worker.join(timeout=2.0)
+        with self._lifecycle_lock:
+            self._terminate_proc_locked()
+            with self._state_lock:
+                self._clear_threads_locked()
+        if self._ask_cwd and os.path.isdir(self._ask_cwd):
+            shutil.rmtree(self._ask_cwd, ignore_errors=True)
+            self._ask_cwd = None
+
+    def list_models(self) -> dict[str, Any]:
+        self.ensure_started()
+        defaults = read_codex_defaults()
+        live = self._request("model/list", {}, timeout_sec=15.0)
+        cached = defaults.get("cached_models") or {}
+
+        models: list[dict[str, Any]] = []
+        for entry in live.get("data") or []:
+            model_id = entry.get("id") or entry.get("model")
+            if not model_id:
+                continue
+            cache_meta = cached.get(model_id) or {}
+            supported = cache_meta.get("supported_reasoning_levels") or [
+                lvl.get("effort")
+                for lvl in (entry.get("supportedReasoningEfforts") or [])
+                if lvl.get("effort")
+            ]
+            models.append(
+                {
+                    "id": model_id,
+                    "display_name": entry.get("displayName") or cache_meta.get("display_name") or model_id,
+                    "description": entry.get("description") or cache_meta.get("description") or "",
+                    "provider": "codex",
+                    "provider_name": "Official Codex",
+                    "provider_kind": "official",
+                    "default_reasoning_effort": (
+                        entry.get("defaultReasoningEffort")
+                        or cache_meta.get("default_reasoning_level")
+                    ),
+                    "supported_reasoning_efforts": supported,
+                    "is_cli_default": bool(entry.get("isDefault")),
+                    "is_configured_default": model_id == defaults.get("default_model"),
+                }
+            )
+
+        models.extend(self.providers.list_enabled_models())
+
+        return {
+            "codex_exe": self.codex_exe,
+            "user_agent": self._user_agent,
+            "account": {
+                "type": self._account.get("type"),
+                "plan_type": self._account.get("planType"),
+            },
+            "configured_default_model": defaults.get("default_model"),
+            "configured_default_reasoning_effort": defaults.get("default_reasoning_effort"),
+            "models": models,
+        }
+
+    def run_doctor(self) -> dict[str, Any]:
+        defaults = read_codex_defaults()
+        allow_api_key = self._allow_api_key()
+        report: dict[str, Any] = {
+            "ok": False,
+            "server_version": __version__,
+            "python_version": sys.version.split()[0],
+            "protocol": "codex app-server --stdio",
+            "official_binary": True,
+            "external_proxy": False,
+            "telemetry_storage": "local_jsonl",
+            "auth_mode": "api_key" if allow_api_key else "chatgpt_official",
+            "codex_exe": None,
+            "user_agent": None,
+            "account": {},
+            "configured_default_model": defaults.get("default_model"),
+            "configured_default_reasoning_effort": defaults.get("default_reasoning_effort"),
+            "model_count": 0,
+            "ui_bundles": {},
+        }
+        errors = []
+        if sys.version_info < (3, 11):
+            errors.append("Python 3.11 or newer is required.")
+
+        ui_dist = resolve_ui_dist(_PROJECT_ROOT)
+        for name in ("card", "sidebar", "dashboard"):
+            path = ui_dist / f"{name}.html"
+            exists = False
+            size = 0
+            try:
+                info = path.stat()
+                exists = stat.S_ISREG(info.st_mode)
+                if exists:
+                    size = info.st_size
+            except OSError:
+                pass
+            report["ui_bundles"][name] = {"path": str(path), "exists": exists, "size_bytes": size}
+            if not size:
+                errors.append(f"UI bundle is missing or empty: {path}")
+
+        try:
+            report["codex_exe"] = self.codex_exe
+            self.ensure_started()
+            models = self.list_models()
+            for key in ("user_agent", "account", "configured_default_model", "configured_default_reasoning_effort"):
+                report[key] = models[key]
+            report["model_count"] = len(models["models"])
+            acct_type = (report["account"] or {}).get("type")
+            if acct_type == "chatgpt":
+                report["auth_mode"] = "chatgpt_official"
+            elif allow_api_key:
+                report["auth_mode"] = "api_key"
+        except (OSError, RuntimeError) as exc:
+            errors.append(str(exc))
+
+        report["ok"] = not errors
+        if errors:
+            report["errors"] = errors
+        return report
+
+    @contextmanager
+    def _thread_turn_lock(self, thread_id: str | None) -> Iterator[None]:
+        if not thread_id:
+            yield
+            return
+        with self._state_lock:
+            lock = self._thread_locks.get(thread_id)
+            if lock is None:
+                lock = self._thread_locks[thread_id] = threading.Lock()
+            self._thread_lock_users[thread_id] = self._thread_lock_users.get(thread_id, 0) + 1
+        try:
+            with lock:
+                yield
+        finally:
+            with self._state_lock:
+                self._thread_lock_users[thread_id] -= 1
+                if not self._thread_lock_users[thread_id]:
+                    del self._thread_lock_users[thread_id]
+                    if thread_id not in self._threads:
+                        self._thread_locks.pop(thread_id, None)
+
+    def _clear_threads_locked(self) -> None:
+        self._threads.clear()
+        for thread_id in self._thread_locks.keys() - self._thread_lock_users.keys():
+            del self._thread_locks[thread_id]
+
+    @contextmanager
+    def _workspace_lock(self, cwd: str, enabled: bool) -> Iterator[None]:
+        if not enabled:
+            yield
+            return
+        key = os.path.normcase(os.path.realpath(_git_root(cwd) or cwd))
+        with self._state_lock:
+            lock, users = self._workspace_locks.get(key, (threading.Lock(), 0))
+            self._workspace_locks[key] = (lock, users + 1)
+        try:
+            with lock:
+                yield
+        finally:
+            with self._state_lock:
+                _, users = self._workspace_locks[key]
+                if users == 1:
+                    del self._workspace_locks[key]
+                else:
+                    self._workspace_locks[key] = (lock, users - 1)
+
+    @contextmanager
+    def _codex_execution_slot(
+        self, job: dict[str, Any], cancel_check: Callable[[], bool],
+    ) -> Iterator[None]:
+        waiter = object()
+        with self._codex_gate:
+            self._codex_waiters.append(waiter)
+            try:
+                while True:
+                    if cancel_check():
+                        raise _JobCancelledError
+                    if (
+                        self._codex_waiters[0] is waiter
+                        and self._active_codex_tasks < self.settings.get_int("max_codex_concurrency", 2)
+                    ):
+                        self._active_codex_tasks += 1
+                        break
+                    with self._state_lock:
+                        if job["status"] == "running":
+                            job.update(status="queued", progress_note="queued")
+                    self.telemetry.update_call(job["call_id"], status="queued", progress_note="queued")
+                    self._codex_gate.wait(timeout=0.25)
+            finally:
+                self._codex_waiters.remove(waiter)
+                self._codex_gate.notify_all()
+
+        try:
+            with self._state_lock:
+                if job["status"] not in {"queued", "running"}:
+                    raise _JobCancelledError
+                job.update(status="running", progress_note="starting")
+            self.telemetry.update_call(job["call_id"], status="running", progress_note="starting")
+            yield
+        finally:
+            with self._codex_gate:
+                self._active_codex_tasks -= 1
+                self._codex_gate.notify_all()
+
+    def _start_or_resume_thread(
+        self,
+        *,
+        cwd: str,
+        sandbox: str,
+        model: str | None,
+        reasoning_effort: str | None,
+        thread_id: str | None,
+        session_key: str | None = None,
+    ) -> tuple[str, dict[str, Any]]:
+        project = _extract_project_name(cwd)
+        if thread_id:
+            with self._state_lock:
+                tracked = self._threads.get(thread_id)
+                if tracked is not None and session_key and not tracked.get("session_key"):
+                    tracked["session_key"] = session_key
+            if tracked is not None:
+                return thread_id, dict(tracked)
+            try:
+                resumed = self._request("thread/resume", {"threadId": thread_id}, timeout_sec=15.0)
+                resumed_cwd = resumed.get("cwd") or cwd
+                meta = {
+                    "thread_id": thread_id,
+                    "model": resumed.get("model"),
+                    "reasoning_effort": resumed.get("reasoningEffort"),
+                    "model_provider": resumed.get("modelProvider"),
+                    "sandbox": (resumed.get("sandbox") or {}).get("type"),
+                    "cwd": resumed_cwd,
+                    "project": _extract_project_name(resumed_cwd),
+                    "session_key": session_key,
+                    "ephemeral": not self._persist_threads(),
+                    "created_at": time.time(),
+                    "last_used": time.time(),
+                    "turn_count": 0,
+                }
+                with self._state_lock:
+                    self._threads[thread_id] = meta
+                return thread_id, dict(meta)
+            except RuntimeError as exc:
+                raise RuntimeError(
+                    f"Thread '{thread_id}' is not active or could not be resumed: {exc}"
+                ) from exc
+
+        ephemeral = not self._persist_threads()
+        params: dict[str, Any] = {
+            "cwd": cwd,
+            "sandbox": sandbox,
+            "approvalPolicy": "never",
+            "ephemeral": ephemeral,
+        }
+        if model:
+            params["model"] = model
+        if reasoning_effort:
+            params["config"] = {"model_reasoning_effort": reasoning_effort}
+
+        started = self._request("thread/start", params, timeout_sec=20.0)
+        new_tid = (started.get("thread") or {}).get("id")
+        if not new_tid:
+            raise RuntimeError("Codex thread/start did not return a thread id.")
+
+        started_cwd = started.get("cwd") or cwd
+        meta = {
+            "thread_id": new_tid,
+            "model": started.get("model"),
+            "reasoning_effort": started.get("reasoningEffort"),
+            "model_provider": started.get("modelProvider"),
+            "sandbox": (started.get("sandbox") or {}).get("type") or sandbox,
+            "cwd": started_cwd,
+            "project": _extract_project_name(started_cwd) or project,
+            "session_key": session_key,
+            "ephemeral": ephemeral,
+            "created_at": time.time(),
+            "last_used": time.time(),
+            "turn_count": 0,
+        }
+        with self._state_lock:
+            self._threads[new_tid] = meta
+        return new_tid, dict(meta)
+
+    def _default_sol_model(self) -> str:
+        configured = self.settings.get_str("default_sol_model", "gpt-6.2-sol").strip()
+        return configured or "gpt-6.2-sol"
+
+    def _resolve_official_model(
+        self,
+        model: str | None,
+        *,
+        defaults: dict[str, Any] | None = None,
+        thread_model: str | None = None,
+    ) -> str | None:
+        if self.settings.get_bool("enable_astra_model", False):
+            return model
+        sol_model = self._default_sol_model()
+        astra_model = self.settings.get_str("default_astra_model", "gpt-6.2-astra")
+        if model:
+            if _is_astra_model(model, astra_model, sol_model):
+                return sol_model
+            return model
+        if thread_model and _is_astra_model(thread_model, astra_model, sol_model):
+            return sol_model
+        default_model = (defaults or {}).get("default_model")
+        if default_model and _is_astra_model(default_model, astra_model, sol_model):
+            return sol_model
+        return None
+
+    def _execute_turn(
+        self,
+        *,
+        prompt: str,
+        cwd: str,
+        sandbox: str,
+        model: str | None = None,
+        reasoning_effort: str | None = None,
+        thread_id: str | None = None,
+        session_key: str | None = None,
+        timeout_sec: float = 180.0,
+        progress_cb: Any = None,
+        milestone_cb: Any = None,
+        cancel_check: Callable[[], bool] | None = None,
+        step_cb: Callable[..., None] | None = None,
+        plan_cb: Callable[[list[dict[str, str]], str | None], None] | None = None,
+    ) -> dict[str, Any]:
+        if not os.path.isdir(cwd):
+            raise ValueError(f"Working directory does not exist: {cwd}")
+
+        if cancel_check is not None and cancel_check():
+            raise _JobCancelledError
+        self.ensure_started()
+        t0 = time.monotonic()
+        if cancel_check is not None and cancel_check():
+            raise _JobCancelledError
+        requested_model = self._resolve_official_model(model)
+        tid, meta = self._start_or_resume_thread(
+            cwd=cwd,
+            sandbox=sandbox,
+            model=requested_model,
+            reasoning_effort=reasoning_effort,
+            thread_id=thread_id,
+            session_key=session_key,
+        )
+        effective_model = self._resolve_official_model(requested_model, thread_model=meta.get("model"))
+
+        with self._thread_turn_lock(tid if not thread_id else None):
+            return self._run_turn(
+                tid, meta, prompt, cwd, sandbox, effective_model, reasoning_effort, timeout_sec, t0, progress_cb, milestone_cb,
+                thread_id=thread_id, cancel_check=cancel_check, step_cb=step_cb, plan_cb=plan_cb,
+            )
+
+    def _run_turn(
+        self,
+        tid: str,
+        meta: dict[str, Any],
+        prompt: str,
+        cwd: str,
+        sandbox: str,
+        model: str | None,
+        reasoning_effort: str | None,
+        timeout_sec: float,
+        t0: float,
+        progress_cb: Any,
+        milestone_cb: Any,
+        *,
+        thread_id: str | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+        step_cb: Callable[..., None] | None = None,
+        plan_cb: Callable[[list[dict[str, str]], str | None], None] | None = None,
+    ) -> dict[str, Any]:
+        effective_model = model or meta.get("model")
+        effective_effort = reasoning_effort or meta.get("reasoning_effort")
+        effective_sandbox = meta.get("sandbox")
+        sandbox_type = {"read-only": "readOnly", "workspace-write": "workspaceWrite"}[sandbox]
+
+        event_queue: Queue[dict[str, Any] | None] = Queue()
+        with self._state_lock:
+            self._thread_queues[tid] = event_queue
+            stderr_tail = self._stderr_tail
+
+        turn_id: str | None = None
+        token_usage: dict[str, int] | None = None
+        try:
+            if progress_cb:
+                progress_cb(tid, None, effective_model, effective_effort, "inProgress", "thread ready")
+            turn_params: dict[str, Any] = {
+                "threadId": tid,
+                "input": [{"type": "text", "text": prompt}],
+            }
+            if thread_id or cwd != meta.get("cwd") or effective_sandbox not in {sandbox, sandbox_type}:
+                policy = {"type": sandbox_type, "networkAccess": False}
+                if sandbox_type == "workspaceWrite":
+                    policy.update(writableRoots=[], excludeTmpdirEnvVar=False, excludeSlashTmp=False)
+                turn_params.update(sandboxPolicy=policy, cwd=cwd, approvalPolicy="never")
+            if model:
+                turn_params["model"] = model
+            if reasoning_effort:
+                turn_params["effort"] = reasoning_effort
+
+            if cancel_check is not None and cancel_check():
+                raise _JobCancelledError
+            turn_res = self._request("turn/start", turn_params, timeout_sec=20.0)
+            turn_id = (turn_res.get("turn") or {}).get("id")
+            if "sandboxPolicy" in turn_params:
+                effective_sandbox = sandbox_type
+                with self._state_lock:
+                    if tid in self._threads:
+                        self._threads[tid].update(sandbox=effective_sandbox, cwd=cwd)
+            if progress_cb:
+                progress_cb(tid, turn_id, effective_model, effective_effort, "inProgress", "running")
+
+            final_messages: list[str] = []
+            all_messages: list[str] = []
+            started_items: dict[str, dict[str, Any]] = {}
+            counted_tool_items: set[str] = set()
+            tool_calls_count = 0
+            idle_timeout = max(10.0, float(timeout_sec))
+            hard_cap = max(idle_timeout * 3.0, 3600.0)
+            turn_started = time.monotonic()
+            last_activity = turn_started
+            last_step = "running"
+
+            while True:
+                now = time.monotonic()
+                idle_remaining = (last_activity + idle_timeout) - now
+                hard_remaining = (turn_started + hard_cap) - now
+                remaining = min(idle_remaining, hard_remaining)
+                if remaining <= 0:
+                    self._try_interrupt(tid, turn_id)
+                    reason = (
+                        f"Codex turn exceeded hard limit of {hard_cap:.0f}s"
+                        if hard_remaining <= 0
+                        else f"Codex turn timed out after {idle_timeout:.0f}s without progress"
+                    )
+                    raise RuntimeError(f"{reason} (thread_id={tid}, last_step={last_step}).")
+                try:
+                    event = event_queue.get(timeout=remaining)
+                except Empty:
+                    self._try_interrupt(tid, turn_id)
+                    now = time.monotonic()
+                    reason = (
+                        f"Codex turn exceeded hard limit of {hard_cap:.0f}s"
+                        if (turn_started + hard_cap) - now <= 0
+                        else f"Codex turn timed out after {idle_timeout:.0f}s without progress"
+                    )
+                    raise RuntimeError(f"{reason} (thread_id={tid}, last_step={last_step}).") from None
+
+                if event is None:
+                    raise self._app_server_error("Codex app-server connection closed during turn.", stderr_tail)
+
+                method = event.get("method")
+                params = event.get("params") or {}
+                if turn_id and params.get("turnId", turn_id) != turn_id:
+                    continue
+                if method == "thread/tokenUsage/updated":
+                    last_activity = time.monotonic()
+                    tu = params.get("tokenUsage") or {}
+                    normalized = _normalize_token_usage(tu.get("last") or tu.get("total"))
+                    if normalized is not None:
+                        token_usage = normalized
+                elif method in {"item/started", "item/completed"}:
+                    last_activity = time.monotonic()
+                    completed = method == "item/completed"
+                    item = params.get("item") or {}
+                    item_id = item.get("id")
+                    if completed and item_id in started_items:
+                        item = {**started_items.pop(item_id), **item}
+                    step = _describe_thread_item(item, completed)
+                    if step is None:
+                        continue
+                    if not completed and item_id:
+                        started_items[item_id] = item
+                    if completed and item.get("type") == "agentMessage" and (text := item.get("text")):
+                        all_messages.append(text)
+                        if item.get("phase") == "final_answer":
+                            final_messages.append(text)
+                    if completed and item.get("type") in _OFFICIAL_TOOL_ITEM_TYPES:
+                        if item_id:
+                            if item_id not in counted_tool_items:
+                                counted_tool_items.add(item_id)
+                                tool_calls_count += 1
+                        else:
+                            tool_calls_count += 1
+                    label = step["label"]
+                    last_step = label[:120]
+                    if step_cb:
+                        step_cb(**step)
+                    elif milestone_cb:
+                        milestone_cb(step["kind"], label)
+                    if progress_cb:
+                        progress_cb(tid, turn_id, effective_model, effective_effort, "inProgress", label)
+                elif method == "turn/plan/updated":
+                    last_activity = time.monotonic()
+                    if plan_cb:
+                        plan = [
+                            {"step": entry["step"], "status": entry["status"]}
+                            for entry in params.get("plan") or []
+                            if isinstance(entry, dict) and isinstance(entry.get("step"), str)
+                            and entry.get("status") in {"pending", "inProgress", "completed"}
+                        ]
+                        explanation = params.get("explanation")
+                        plan_cb(plan, explanation if isinstance(explanation, str) else None)
+                elif method == "turn/completed":
+                    turn = params.get("turn") or {}
+                    if turn_id and turn.get("id") and turn.get("id") != turn_id:
+                        continue
+                    status = turn.get("status")
+                    if status == "interrupted":
+                        raise _JobCancelledError("Codex turn was interrupted.")
+                    if status != "completed":
+                        err = turn.get("error") or status
+                        raise RuntimeError(f"Codex turn did not complete cleanly: {err}")
+
+                    output_text = "\n\n".join(final_messages or all_messages).strip()
+                    if not output_text:
+                        raise RuntimeError("Codex completed the turn without returning any text.")
+
+                    with self._state_lock:
+                        if tid in self._threads:
+                            self._threads[tid]["model"] = effective_model
+                            self._threads[tid]["reasoning_effort"] = effective_effort
+                            self._threads[tid]["last_used"] = time.time()
+                            self._threads[tid]["turn_count"] = self._threads[tid].get("turn_count", 0) + 1
+
+                    return {
+                        "status": "completed",
+                        "thread_id": tid,
+                        "turn_id": turn.get("id") or turn_id,
+                        "model": effective_model,
+                        "reasoning_effort": effective_effort,
+                        "sandbox": effective_sandbox or sandbox,
+                        "cwd": cwd,
+                        "duration_ms": int((time.monotonic() - t0) * 1000),
+                        "token_usage": token_usage,
+                        "tool_calls_count": tool_calls_count,
+                        "text": output_text,
+                    }
+        finally:
+            with self._state_lock:
+                if self._thread_queues.get(tid) is event_queue:
+                    self._thread_queues.pop(tid)
+
+    def _try_interrupt(self, thread_id: str, turn_id: str | None) -> str | None:
+        if not turn_id:
+            return
+        try:
+            self._request("turn/interrupt", {"threadId": thread_id, "turnId": turn_id}, timeout_sec=5.0)
+        except RuntimeError as exc:
+            return f"Cancellation not confirmed: {exc}"
+        return None
+
+    def ask(
+        self,
+        *,
+        prompt: str,
+        user_authorization: dict[str, Any] | None = None,
+        model: str | None = None,
+        reasoning_effort: str | None = None,
+        thread_id: str | None = None,
+        session_key: str | None = None,
+        cwd: str | None = None,
+        timeout_sec: float | None = None,
+        sync_wait_sec: float | None = None,
+        progress_hook: Callable[[str], None] | None = None,
+        deadline: float | None = None,
+    ) -> dict[str, Any]:
+        route = self.providers.resolve_route(model, thread_id)
+        explicit_cwd = bool(isinstance(cwd, str) and cwd.strip())
+        wait_sec = _resolve_sync_wait(sync_wait_sec)
+        if deadline is None:
+            deadline = time.monotonic() + wait_sec
+        job, event, sink = self._launch_job(
+            mode="ask", tool="codex_ask", prompt=prompt,
+            user_authorization=user_authorization,
+            cwd=cwd or self._get_ask_cwd(),
+            sandbox="read-only", model=model, reasoning_effort=reasoning_effort,
+            thread_id=thread_id, session_key=session_key, timeout_sec=_resolve_timeout(timeout_sec, 600.0),
+            progress_hook=progress_hook, external_route=route, enable_tools=explicit_cwd,
+        )
+        return self._wait_for_job(job, event, sink, wait_sec, deadline, handoff=True)
+
+    def run_task(
+        self,
+        *,
+        prompt: str,
+        user_authorization: dict[str, Any] | None = None,
+        cwd: str,
+        model: str | None = None,
+        reasoning_effort: str | None = None,
+        sandbox: str = "workspace-write",
+        thread_id: str | None = None,
+        session_key: str | None = None,
+        timeout_sec: float | None = None,
+        progress_cb: Any = None,
+        milestone_cb: Any = None,
+        sync_wait_sec: float | None = None,
+        progress_hook: Callable[[str], None] | None = None,
+        deadline: float | None = None,
+    ) -> dict[str, Any]:
+        route = self.providers.resolve_route(model, thread_id)
+        if route is not None and sandbox == "workspace-write" and not self.settings.get_bool("allow_external_workspace_write", True):
+            raise ValueError("Third-party workspace-write is disabled in Settings (allow_external_workspace_write).")
+        wait_sec = _resolve_sync_wait(sync_wait_sec)
+        if deadline is None:
+            deadline = time.monotonic() + wait_sec
+        job, event, sink = self._launch_job(
+            mode="task", tool="codex_run_task", prompt=prompt,
+            user_authorization=user_authorization,
+            cwd=cwd, sandbox=sandbox,
+            model=model, reasoning_effort=reasoning_effort, thread_id=thread_id, session_key=session_key,
+            timeout_sec=_resolve_timeout(timeout_sec, 900.0), progress_hook=progress_hook,
+            progress_cb=progress_cb, milestone_cb=milestone_cb, external_route=route, enable_tools=True,
+        )
+        return self._wait_for_job(job, event, sink, wait_sec, deadline, handoff=True)
+
+    def start_task(
+        self,
+        *,
+        prompt: str,
+        user_authorization: dict[str, Any] | None = None,
+        cwd: str | None = None,
+        model: str | None = None,
+        reasoning_effort: str | None = None,
+        sandbox: str = "workspace-write",
+        thread_id: str | None = None,
+        session_key: str | None = None,
+        timeout_sec: float | None = None,
+    ) -> dict[str, Any]:
+        route = self.providers.resolve_route(model, thread_id)
+        if route is not None and sandbox == "workspace-write" and not self.settings.get_bool("allow_external_workspace_write", True):
+            raise ValueError("Third-party workspace-write is disabled in Settings (allow_external_workspace_write).")
+        explicit_cwd = bool(isinstance(cwd, str) and cwd.strip())
+        if cwd is None:
+            if sandbox == "workspace-write":
+                raise ValueError("cwd is required when sandbox is 'workspace-write'")
+            if sandbox == "read-only":
+                cwd = self._get_ask_cwd()
+        job, _, _ = self._launch_job(
+            mode="task", tool="codex_start_task", prompt=prompt,
+            user_authorization=user_authorization,
+            cwd=cwd, sandbox=sandbox,
+            model=model, reasoning_effort=reasoning_effort, thread_id=thread_id, session_key=session_key,
+            timeout_sec=_resolve_timeout(timeout_sec, 1800.0),
+            external_route=route, enable_tools=(sandbox == "workspace-write" or explicit_cwd),
+        )
+        with self._state_lock:
+            return {
+                **{key: job[key] for key in _CALL_METADATA},
+                "job_id": job["job_id"], "status": "queued" if job["status"] == "queued" else "running",
+                "cwd": cwd, "sandbox": sandbox,
+                "model": job["model"], "reasoning_effort": job["reasoning_effort"], "thread_id": job["thread_id"],
+                "session_key": job.get("session_key"),
+                "progress_note": "queued" if job["status"] == "queued" else "starting",
+                "steps": [], "next_action": self._job_next_action(job["job_id"]),
+            }
+
+    def _launch_job(
+        self, *, mode: str, tool: str, prompt: str | None, cwd: str | None, sandbox: str,
+        model: str | None, reasoning_effort: str | None, thread_id: str | None, timeout_sec: float,
+        session_key: str | None = None,
+        user_authorization: dict[str, Any] | None = None,
+        progress_hook: Callable[[str], None] | None = None, progress_cb: Any = None, milestone_cb: Any = None,
+        external_route: tuple[dict[str, Any], str] | None = None,
+        enable_tools: bool = False,
+    ) -> tuple[dict[str, Any], threading.Event, object]:
+        if sandbox not in {"read-only", "workspace-write"}:
+            raise ValueError("sandbox must be 'read-only' or 'workspace-write'.")
+        if cwd is None or not os.path.isdir(cwd):
+            raise ValueError(f"Working directory does not exist: {cwd}")
+        raw_auth_audit = validate_user_authorization(
+            user_authorization,
+            require_explicit_auth=self.settings.get_bool("require_explicit_codex_auth", True),
+        )
+        auth_audit = sanitize_auth_audit(raw_auth_audit, include_content=self.telemetry.include_content)
+        defaults = read_codex_defaults()
+        normalized_session_key = session_key.strip() if isinstance(session_key, str) and session_key.strip() else None
+        git_root_path = _git_root(cwd) if not _is_temp_ask_cwd(cwd) else None
+        project = Path(git_root_path or cwd).name or os.path.basename(os.path.normpath(cwd)) if not _is_temp_ask_cwd(cwd) else ""
+        git_branch = get_git_branch(cwd) if not _is_temp_ask_cwd(cwd) else None
+        if external_route is not None:
+            ext_provider, ext_model = external_route
+            provider_id = ext_provider["id"]
+            provider_kind = ext_provider.get("kind", "relay")
+        else:
+            provider_id = "codex"
+            provider_kind = "official"
+
+        scope_key = (
+            self._session_scope_key(provider_id, cwd, normalized_session_key)
+            if normalized_session_key
+            else None
+        )
+        auto_reused_session = False
+        if not thread_id and scope_key:
+            with self._state_lock:
+                self._ensure_sessions_loaded_locked()
+                candidate = self._session_threads.get(scope_key)
+                if candidate:
+                    if candidate.startswith("ext-"):
+                        still_active = self.providers.has_thread(candidate)
+                    else:
+                        meta = self._session_meta.get(scope_key) or {}
+                        still_active = (candidate in self._threads) or (not meta.get("ephemeral", True))
+                    if still_active:
+                        thread_id = candidate
+                        auto_reused_session = True
+                    else:
+                        self._session_threads.pop(scope_key, None)
+                        self._session_meta.pop(scope_key, None)
+                        self._save_sessions_locked()
+
+        effective_model = model
+        if external_route is not None:
+            ext_provider, ext_model = external_route
+            init_model: str | None = f"{provider_id}/{ext_model}"
+            init_effort: str | None = "reasoning" if "reasoner" in ext_model.lower() or ext_model.lower().endswith("-r1") else "standard"
+        else:
+            tracked_model: str | None = None
+            if thread_id:
+                with self._state_lock:
+                    tracked = self._threads.get(thread_id)
+                    if tracked:
+                        tracked_model = tracked.get("model")
+            effective_model = self._resolve_official_model(
+                model, defaults=defaults, thread_model=tracked_model,
+            )
+            init_model = effective_model or defaults.get("default_model")
+            init_effort = reasoning_effort or defaults.get("default_reasoning_effort")
+
+        dirty_files: list[str] = []
+        if sandbox == "workspace-write" and git_root_path is not None:
+            pre_status = get_git_status_map(cwd)
+            if pre_status:
+                dirty_files = sorted(pre_status.keys())
+
+        prepared = prepare_dispatch_prompt(
+            prompt=prompt,
+            sandbox=sandbox,
+            is_followup=bool(thread_id),
+            git_branch=git_branch,
+            dirty_files=dirty_files,
+        )
+        display_prompt: str = prepared["display_prompt"]
+        wire_prompt: str = prepared["wire_prompt"]
+        wire_prompt_first: str = prepared["wire_prompt_first"]
+
+        if not self._job_slots.acquire(blocking=False):
+            raise RuntimeError("Task capacity reached (16); wait for a task to finish.")
+        job_id = uuid.uuid4().hex[:10]
+        done_event = threading.Event()
+        sink = object()
+
+        with self._codex_gate:
+            is_saturated = (
+                external_route is None
+                and (
+                    self._active_codex_tasks >= self.settings.get_int("max_codex_concurrency", 1)
+                    or bool(self._codex_waiters)
+                )
+            )
+        initial_status = "queued" if is_saturated else "running"
+        job: dict[str, Any] = {
+            "job_id": job_id, "tool": tool, "status": initial_status, "cwd": cwd, "sandbox": sandbox,
+            "provider": provider_id, "provider_kind": provider_kind,
+            "project": project, "session_key": normalized_session_key,
+            "model": init_model,
+            "reasoning_effort": init_effort,
+            "thread_id": thread_id, "turn_id": None, "started_at": time.monotonic(),
+            "progress_note": "queued" if initial_status == "queued" else "starting",
+            "steps": [], "result": None, "error": None,
+            "git_branch": git_branch, "git_snapshot_ref": None,
+            "auth_audit": auth_audit,
+            "show_inline_card": self.settings.get_bool("show_inline_card", True),
+        }
+        call_id = job["call_id"] = self.telemetry.start_call(
+            tool=tool, model=job["model"], reasoning_effort=job["reasoning_effort"], sandbox=sandbox,
+            cwd=cwd, prompt=display_prompt, thread_id=thread_id, job_id=job_id,
+            provider=provider_id, provider_kind=provider_kind,
+            project=project, session_key=normalized_session_key,
+            git_branch=git_branch, status=initial_status,
+            auth_audit=auth_audit,
+        )
+        with self._state_lock:
+            self._jobs[job_id] = job
+            self._job_events[job_id] = done_event
+            try:
+                self._save_jobs_locked()
+            except RuntimeError:
+                del self._jobs[job_id]
+                del self._job_events[job_id]
+                self._job_slots.release()
+                self.telemetry.discard_call(call_id)
+                raise
+            if progress_hook is not None:
+                self._job_progress_sinks[job_id] = {sink: progress_hook}
+
+        def on_progress(tid: str, turn_id: str | None, m: str | None, e: str | None, st: str, note: str | None) -> None:
+            with self._state_lock:
+                first_turn_id = bool(turn_id and not job["turn_id"])
+                if turn_id:
+                    job["turn_id"] = turn_id
+                cancelled = job["status"] in {"cancelling", "cancelled"}
+                job["thread_id"] = tid
+                if not cancelled:
+                    if m:
+                        job["model"] = m
+                    if e:
+                        job["reasoning_effort"] = e
+                    if note and self.telemetry.include_content:
+                        job["progress_note"] = note
+                    hooks = tuple(self._job_progress_sinks.get(job_id, {}).values())
+            if cancelled:
+                if first_turn_id:
+                    error = self._try_interrupt(tid, turn_id)
+                    if error:
+                        with self._state_lock:
+                            job["error"] = error
+                return
+            visible_note = note if self.telemetry.include_content else None
+            self.telemetry.update_call(call_id, thread_id=tid, model=m, reasoning_effort=e, progress_note=visible_note)
+            if progress_cb:
+                progress_cb(tid, turn_id, m, e, st, note)
+            if visible_note:
+                for hook in hooks:
+                    try:
+                        hook(visible_note)
+                    except Exception:
+                        # A failed notification must not abort the turn.
+                        continue
+
+        def on_step(
+            *, step_id: str, kind: str, label: str, status: str, detail: str = "", duration_ms: int | None = None,
+        ) -> None:
+            with self._state_lock:
+                if job["status"] not in {"running", "cancelling"}:
+                    return
+                steps = self.telemetry.upsert_step(
+                    call_id, step_id=step_id, kind=kind, label=label, status=status, detail=detail, duration_ms=duration_ms,
+                )
+                if steps is not None:
+                    job["steps"] = steps
+            if milestone_cb:
+                milestone_cb(kind, label)
+
+        def on_milestone(kind: str, label: str) -> None:
+            on_step(step_id=uuid.uuid4().hex, kind=kind, label=label, status="done")
+
+        def on_plan(plan: list[dict[str, str]], explanation: str | None) -> None:
+            self.telemetry.update_plan(call_id, plan, explanation)
+
+        def is_cancelled() -> bool:
+            with self._state_lock:
+                return job["status"] in {"cancelling", "cancelled"}
+
+        def worker() -> None:
+            payload: dict[str, Any] | None = None
+            try:
+                try:
+                    slot = self._codex_execution_slot(job, is_cancelled) if external_route is None else nullcontext()
+                    with (
+                        self._workspace_lock(cwd, sandbox == "workspace-write"),
+                        self._thread_turn_lock(thread_id),
+                        slot,
+                    ):
+                        if is_cancelled():
+                            raise _JobCancelledError
+                        if sandbox == "workspace-write":
+                            if self.settings.get_bool("git_pre_dispatch_snapshot", True):
+                                snapshot = create_pre_dispatch_snapshot(cwd)
+                                metadata = {"git_branch": snapshot["branch"], "git_snapshot_ref": snapshot["snapshot_ref"]}
+                            else:
+                                metadata = {"git_branch": get_git_branch(cwd)}
+                            self.telemetry.update_call(call_id, **metadata)
+                            with self._state_lock:
+                                job.update(metadata)
+                        if mode == "task":
+                            before_map = get_git_status_map(cwd)
+                            if is_cancelled():
+                                raise _JobCancelledError
+                        if external_route is not None:
+                            ext_provider, ext_model = external_route
+                            result = self.providers.execute_ask(
+                                provider=ext_provider, model_id=ext_model, prompt=wire_prompt,
+                                thread_id=thread_id, cwd=cwd, project=project, session_key=normalized_session_key,
+                                sandbox=sandbox, enable_tools=enable_tools,
+                                allow_run_command=self.settings.get_bool("allow_external_run_command", True),
+                                timeout_sec=timeout_sec, progress_cb=on_progress, milestone_cb=on_milestone,
+                                cancel_check=is_cancelled,
+                            )
+                        else:
+                            try:
+                                result = self._execute_turn(
+                                    prompt=wire_prompt, cwd=cwd, sandbox=sandbox, model=effective_model, reasoning_effort=reasoning_effort,
+                                    thread_id=thread_id, session_key=normalized_session_key, timeout_sec=timeout_sec,
+                                    progress_cb=on_progress, milestone_cb=on_milestone, cancel_check=is_cancelled,
+                                    step_cb=on_step, plan_cb=on_plan,
+                                )
+                            except RuntimeError as exc:
+                                if auto_reused_session and scope_key and "could not be resumed" in str(exc).lower() and not is_cancelled():
+                                    with self._state_lock:
+                                        self._session_threads.pop(scope_key, None)
+                                        self._session_meta.pop(scope_key, None)
+                                        self._save_sessions_locked()
+                                    result = self._execute_turn(
+                                        prompt=wire_prompt_first, cwd=cwd, sandbox=sandbox, model=effective_model, reasoning_effort=reasoning_effort,
+                                        thread_id=None, session_key=normalized_session_key, timeout_sec=timeout_sec,
+                                        progress_cb=on_progress, milestone_cb=on_milestone, cancel_check=is_cancelled,
+                                        step_cb=on_step, plan_cb=on_plan,
+                                    )
+                                else:
+                                    raise
+                        if scope_key and isinstance(result.get("thread_id"), str):
+                            resolved_tid = result["thread_id"]
+                            with self._state_lock:
+                                self._ensure_sessions_loaded_locked()
+                                self._session_threads[scope_key] = resolved_tid
+                                self._session_meta[scope_key] = {
+                                    "thread_id": resolved_tid,
+                                    "updated_at": time.time(),
+                                    "ephemeral": False if resolved_tid.startswith("ext-") else (not self._persist_threads()),
+                                }
+                                self._save_sessions_locked()
+                        if normalized_session_key:
+                            result.setdefault("session_key", normalized_session_key)
+                        if mode == "task":
+                            result.update(compute_git_delta(cwd, before_map))
+                    with self._state_lock:
+                        payload = self._finish_job_locked(job, "completed", result=result)
+                except (_JobCancelledError, InterruptedError) as exc:
+                    with self._state_lock:
+                        payload = self._finish_job_locked(job, "cancelled", exception=exc)
+                except Exception as exc:
+                    with self._state_lock:
+                        payload = self._finish_job_locked(job, "failed", exception=exc)
+                finally:
+                    self._job_slots.release()
+                self._flush_telemetry_finish(payload)
+            finally:
+                with self._state_lock:
+                    self._worker_threads.discard(threading.current_thread())
+
+        worker_thread = threading.Thread(target=worker, daemon=True)
+        with self._state_lock:
+            self._worker_threads.add(worker_thread)
+        try:
+            worker_thread.start()
+        except Exception as exc:
+            with self._state_lock:
+                self._worker_threads.discard(worker_thread)
+                payload = self._finish_job_locked(job, "failed", exception=exc)
+            self._job_slots.release()
+            self._flush_telemetry_finish(payload)
+        return job, done_event, sink
+
+    def _finish_job_locked(
+        self, job: dict[str, Any], status: str, *, result: dict[str, Any] | None = None,
+        exception: Exception | None = None,
+    ) -> dict[str, Any] | None:
+        if job["status"] not in _ACTIVE_JOB_STATES:
+            return None
+        job_id = job["job_id"]
+        job["finished_at"] = time.monotonic()
+        job.update(status=status, result=result, error=str(exception) if exception is not None else None, exception=exception)
+        fields = result or {}
+        if result is not None:
+            result.update({key: job[key] for key in _CALL_METADATA})
+        for key in ("model", "reasoning_effort", "thread_id", "turn_id"):
+            if key in fields:
+                job[key] = fields[key]
+        self._job_progress_sinks.pop(job_id, None)
+        self._finished_jobs.append(job_id)
+        if len(self._finished_jobs) > MAX_FINISHED_JOBS:
+            oldest = self._finished_jobs.popleft()
+            del self._jobs[oldest]
+            del self._job_events[oldest]
+        self._job_events[job_id].set()
+        try:
+            self._save_jobs_locked()
+        except RuntimeError as exc:
+            job["error"] = str(exc)
+        return {
+            "call_id": job["call_id"], "status": status, "model": fields.get("model"),
+            "provider": fields.get("provider") or job.get("provider") or "codex",
+            "provider_kind": fields.get("provider_kind") or job.get("provider_kind") or "official",
+            "project": job.get("project") or _extract_project_name(fields.get("cwd") or job.get("cwd")),
+            "session_key": fields.get("session_key") or job.get("session_key"),
+            "reasoning_effort": fields.get("reasoning_effort"), "sandbox": fields.get("sandbox"),
+            "cwd": fields.get("cwd"), "thread_id": fields.get("thread_id"),
+            "duration_ms": fields.get("duration_ms", 0) if result is not None else self._job_elapsed_ms(job),
+            "token_usage": fields.get("token_usage"), "tool_calls_count": fields.get("tool_calls_count") or 0,
+            "summary_preview": fields.get("text", ""),
+            "changed_files": fields.get("changed_files"), "diff_stat": fields.get("diff_stat", ""),
+            "git_root": fields.get("git_root"), "error": job["error"],
+        }
+
+    def _flush_telemetry_finish(self, payload: dict[str, Any] | None) -> None:
+        if payload is not None:
+            try:
+                self.telemetry.finish_call(**payload)
+            except Exception:
+                pass
+
+    @staticmethod
+    def _job_elapsed_ms(job: dict[str, Any]) -> int:
+        return int((job.get("finished_at", time.monotonic()) - job["started_at"]) * 1000)
+
+    @staticmethod
+    def _job_next_action(job_id: str) -> str:
+        return (
+            f"Task continues in the background. Call codex_task_status(job_id='{job_id}', wait_sec=120) "
+            "to wait for completion without hitting the 180s MCP timeout."
+        )
+
+    def _job_snapshot_locked(self, job: dict[str, Any]) -> dict[str, Any]:
+        keys = ("job_id", "status", "model", "reasoning_effort", "sandbox", "thread_id", "turn_id", "cwd",
+                "progress_note", "result", "error")
+        snapshot = {key: job.get(key) for key in keys}
+        snapshot.update({key: job.get(key) for key in _CALL_METADATA})
+        snapshot["elapsed_ms"] = self._job_elapsed_ms(job)
+        snapshot["steps"] = [dict(step) for step in job["steps"]]
+        if job["status"] in _ACTIVE_JOB_STATES:
+            snapshot["next_action"] = self._job_next_action(job["job_id"])
+        return snapshot
+
+    def _wait_for_job(
+        self, job: dict[str, Any], event: threading.Event, sink: object, wait_sec: float,
+        deadline: float, *, handoff: bool = False,
+    ) -> dict[str, Any]:
+        try:
+            event.wait(timeout=max(0.0, min(wait_sec, deadline - time.monotonic())))
+            with self._state_lock:
+                if not handoff:
+                    return self._job_snapshot_locked(job)
+                if job["status"] == "completed":
+                    return job["result"]
+                if job["status"] in {"failed", "interrupted"}:
+                    raise job.get("exception") or RuntimeError(job["error"] or "Task interrupted.")
+                if job["status"] == "cancelled":
+                    raise RuntimeError("Task was cancelled.")
+                snapshot = self._job_snapshot_locked(job)
+                for key in ("result", "error", "turn_id"):
+                    del snapshot[key]
+                return {**snapshot, "handoff": True, "tool": job["tool"]}
+        finally:
+            with self._state_lock:
+                job_id = job["job_id"]
+                sinks = self._job_progress_sinks.get(job_id)
+                if sinks is not None:
+                    sinks.pop(sink, None)
+                    if not sinks:
+                        del self._job_progress_sinks[job_id]
+
+    def task_status(
+        self, job_id: str, *, wait_sec: float = 0.0, progress_hook: Callable[[str], None] | None = None,
+        deadline: float | None = None,
+    ) -> dict[str, Any]:
+        wait_sec = _validate_wait(wait_sec, "wait_sec")
+        if deadline is None:
+            deadline = time.monotonic() + wait_sec
+        sink = object()
+        with self._state_lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                raise ValueError(f"Unknown job_id: {job_id}")
+            if wait_sec == 0 or job["status"] not in _ACTIVE_JOB_STATES:
+                return self._job_snapshot_locked(job)
+            event = self._job_events[job_id]
+            if progress_hook is not None:
+                self._job_progress_sinks.setdefault(job_id, {})[sink] = progress_hook
+        return self._wait_for_job(job, event, sink, wait_sec, deadline)
+
+    def cancel_task(self, job_id: str) -> dict[str, Any]:
+        with self._state_lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                raise ValueError(f"Unknown job_id: {job_id}")
+            if job["status"] not in {"queued", "running"}:
+                return self._job_snapshot_locked(job)
+            tid, turn_id = job["thread_id"], job["turn_id"]
+            job["status"] = "cancelling"
+            snapshot = self._job_snapshot_locked(job)
+        self.telemetry.update_call(job["call_id"], status="cancelling")
+        with self._codex_gate:
+            self._codex_gate.notify_all()
+        if tid and turn_id:
+            error = self._try_interrupt(tid, turn_id)
+            if error:
+                with self._state_lock:
+                    job["error"] = error
+            return self.task_status(job_id)
+        return snapshot
+
+    def _drop_session_mappings_locked(self, thread_ids: set[str]) -> None:
+        if not thread_ids:
+            return
+        self._ensure_sessions_loaded_locked()
+        stale_keys = [k for k, tid in self._session_threads.items() if tid in thread_ids]
+        for k in stale_keys:
+            self._session_threads.pop(k, None)
+            self._session_meta.pop(k, None)
+        if stale_keys:
+            self._save_sessions_locked()
+
+    def manage_threads(
+        self, action: str, thread_id: str | None = None, project: str | None = None,
+    ) -> dict[str, Any]:
+        if action == "list":
+            with self._state_lock:
+                threads = [
+                    {
+                        **dict(v),
+                        "project": v.get("project") or _extract_project_name(v.get("cwd")),
+                        "provider": "codex",
+                        "provider_name": "Official Codex",
+                        "provider_kind": "official",
+                    }
+                    for v in self._threads.values()
+                ]
+            threads.extend(self.providers.list_threads())
+            return {"action": "list", "count": len(threads), "threads": threads}
+
+        if action == "close":
+            if not thread_id:
+                raise ValueError("thread_id is required when action is 'close'.")
+            if thread_id.startswith("ext-"):
+                closed = self.providers.close_thread(thread_id)
+                if closed:
+                    with self._state_lock:
+                        self._drop_session_mappings_locked({thread_id})
+                return {
+                    "action": "close",
+                    "thread_id": thread_id,
+                    "closed": closed,
+                }
+            with self._state_lock:
+                removed = self._threads.pop(thread_id, None)
+                self._drop_session_mappings_locked({thread_id})
+                if thread_id not in self._thread_lock_users:
+                    self._thread_locks.pop(thread_id, None)
+            return {
+                "action": "close",
+                "thread_id": thread_id,
+                "closed": removed is not None,
+            }
+
+        if action == "close_project":
+            target = (project or "").strip()
+            if not target:
+                raise ValueError("project is required when action is 'close_project'.")
+            closed_ids: list[str] = []
+            with self._state_lock:
+                for tid, meta in list(self._threads.items()):
+                    pname = meta.get("project") or _extract_project_name(meta.get("cwd"))
+                    if pname == target:
+                        self._threads.pop(tid, None)
+                        closed_ids.append(tid)
+                        if tid not in self._thread_lock_users:
+                            self._thread_locks.pop(tid, None)
+            closed_ids.extend(self.providers.close_project_threads(target))
+            with self._state_lock:
+                self._drop_session_mappings_locked(set(closed_ids))
+            return {
+                "action": "close_project",
+                "project": target,
+                "closed_count": len(closed_ids),
+                "closed_thread_ids": closed_ids,
+            }
+
+        if action == "reset":
+            with self._lifecycle_lock:
+                self._terminate_proc_locked()
+                with self._state_lock:
+                    cleared_ids = set(self._threads.keys())
+                    cleared = len(cleared_ids)
+                    self._clear_threads_locked()
+                    self._drop_session_mappings_locked(cleared_ids)
+            return {"action": "reset", "cleared_threads": cleared}
+
+        raise ValueError("action must be one of: 'list', 'close', 'close_project', 'reset'.")
+
+    def manage_providers(
+        self,
+        action: str,
+        *,
+        provider_id: str | None = None,
+        enabled: bool | None = None,
+        provider: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return self.providers.manage(action, provider_id=provider_id, enabled=enabled, provider=provider)
+
+    def manage_settings(
+        self,
+        action: str,
+        *,
+        values: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if action == "get":
+            return {"action": "get", **self.settings.get_all()}
+        if action == "update":
+            updated = self.settings.update({} if values is None else values)
+            with self._codex_gate:
+                self._codex_gate.notify_all()
+            return {"action": "update", **updated}
+        if action == "reset":
+            reset = self.settings.reset_defaults()
+            with self._codex_gate:
+                self._codex_gate.notify_all()
+            return {"action": "reset", **reset}
+        raise ValueError("action must be one of: 'get', 'update', 'reset'.")
+
+    def get_call_detail(self, call_id: str) -> dict[str, Any]:
+        detail = self.telemetry.get_detail(call_id)
+        if detail is None:
+            raise ValueError(f"No retained detail for call_id: {call_id}")
+        return detail
+
+    def get_handoffs(self, project: str | None = None) -> dict[str, Any]:
+        return read_handoffs(project)
+
+    def get_workflow_policy(self) -> dict[str, Any]:
+        settings = self.settings.get_all()
+        values = settings["values"]
+        quota = self.get_cached_rate_limits()
+        remaining_values = []
+        if quota and quota.get("available"):
+            for key in ("primary", "secondary"):
+                window = quota.get(key)
+                if isinstance(window, dict):
+                    value = window.get("remaining_percent")
+                    if type(value) in (int, float) and 0 <= value <= 100:
+                        remaining_values.append(value)
+        remaining = min(remaining_values, default=None)
+        astra_enabled = bool(values.get("enable_astra_model", False))
+        max_conc = int(values.get("max_codex_concurrency", 1))
+        if remaining == 0 or (quota and quota.get("ordinary_usage_allowed") is False):
+            zone = "exhausted"
+            guidance = "Codex quota exhausted; fall back to Antigravity solo or switch provider."
+            guidance_zh = "Codex 额度已耗尽，建议先切 Antigravity 单兵接管或改用第三方模型源。"
+        elif remaining is None:
+            zone = "caution"
+            guidance = "Quota is unavailable; dispatch normally and monitor usage."
+            guidance_zh = "暂未读取到官方额度，可正常派发并留意用量。"
+        elif remaining < values["low_quota_threshold"]:
+            zone = "low"
+            guidance = "Quota is low; alert the user before dispatching and run tasks one at a time."
+            guidance_zh = f"剩余额度低于 {values['low_quota_threshold']}%，派发前建议先提醒确认并单路执行。"
+        else:
+            zone = "abundant"
+            if astra_enabled:
+                guidance = (
+                    f"Ready: use {values['default_sol_model']} (Sol) by default and "
+                    f"{values['default_astra_model']} (Astra) for complex work."
+                )
+                guidance_zh = (
+                    f"默认使用 {values['default_sol_model']}（推理：{values['default_reasoning_effort']}），"
+                    f"已开启高阶模型 {values['default_astra_model']}。"
+                )
+            else:
+                guidance = (
+                    f"Ready: Astra is off; use {values['default_sol_model']} (Sol) "
+                    f"(effort: {values['default_reasoning_effort']})."
+                )
+                guidance_zh = (
+                    f"默认使用 {values['default_sol_model']}（推理：{values['default_reasoning_effort']}），"
+                    "Astra 已关闭（全用 Sol）。"
+                )
+        effective_max = 0 if zone == "exhausted" else (1 if zone == "low" else max_conc)
+        if zone in {"caution", "low"}:
+            if astra_enabled:
+                guidance += (
+                    f" Models: {values['default_sol_model']} (Sol), {values['default_astra_model']} (Astra);"
+                    f" effort: {values['default_reasoning_effort']}."
+                )
+            else:
+                guidance += (
+                    f" Model: {values['default_sol_model']} (Sol only; Astra disabled);"
+                    f" effort: {values['default_reasoning_effort']}."
+                )
+        auth_req = bool(values["require_explicit_codex_auth"])
+        guidance += f" Explicit user auth lock: {'required' if auth_req else 'off'}."
+        guidance_zh += f" 显式授权锁：{'已锁定' if auth_req else '关闭'}；派前快照：{'开启' if values['git_pre_dispatch_snapshot'] else '关闭'}。"
+        with self._codex_gate:
+            active = self._active_codex_tasks
+        return {
+            **settings,
+            "active_codex_tasks": active,
+            "quota": quota,
+            "quota_remaining_percent": remaining,
+            "quota_zone": zone,
+            "effective_max_codex_concurrency": effective_max,
+            "enable_astra_model": astra_enabled,
+            "require_explicit_codex_auth": auth_req,
+            "default_sol_model": values["default_sol_model"],
+            "default_astra_model": values["default_astra_model"],
+            "default_reasoning_effort": values["default_reasoning_effort"],
+            "git_main_branch_guard": values["git_main_branch_guard"],
+            "git_pre_dispatch_snapshot": values["git_pre_dispatch_snapshot"],
+            "recommended_routing_summary": guidance,
+            "recommended_routing_summary_zh": guidance_zh,
+        }
+
+    def get_telemetry(self, limit: int = 50) -> dict[str, Any]:
+        defaults = read_codex_defaults()
+        exe_path: str | None = None
+        try:
+            exe_path = self.codex_exe
+        except FileNotFoundError:
+            exe_path = None
+        cached_quota = self.get_cached_rate_limits()
+        snap = self.telemetry.get_snapshot(
+            limit=limit,
+            defaults={
+                "default_model": defaults.get("default_model"),
+                "default_reasoning_effort": defaults.get("default_reasoning_effort"),
+                "codex_exe": exe_path,
+            },
+            quota=cached_quota,
+        )
+        return snap
+
+    def clear_telemetry(self) -> dict[str, Any]:
+        return self.telemetry.clear()
+
+    def _load_quota_disk_cache(self, source: Path | None = None) -> None:
+        try:
+            data = json.loads((source or self._quota_cache_path).read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("available"):
+                age = max(0.0, time.time() - float(data.get("fetched_at") or 0))
+                self._quota_cache = (time.monotonic() - age, data)
+        except (OSError, ValueError, TypeError):
+            pass
+
+    def _save_quota_disk_cache(self, payload: dict[str, Any]) -> None:
+        if not payload.get("available"):
+            return
+        try:
+            self._quota_cache_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self._quota_cache_path.with_suffix(".tmp")
+            with self._state_lock:
+                if self._quota_cache is None or self._quota_cache[1] is not payload:
+                    return
+                temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+                temporary.replace(self._quota_cache_path)
+        except OSError:
+            pass
+
+    def get_cached_rate_limits(self) -> dict[str, Any] | None:
+        if self._allow_api_key():
+            return {
+                "available": False,
+                "mode": "api_key",
+                "reason": "API Key billing mode has no 5h/weekly subscription window.",
+                "primary": None,
+                "secondary": None,
+                "plan_type": None,
+                "reset_credits_available": 0,
+            }
+        with self._state_lock:
+            cached = self._quota_cache
+        return dict(cached[1]) if cached is not None else None
+
+    def _fetch_rate_limits_live(self) -> dict[str, Any]:
+        now = time.monotonic()
+        try:
+            self.ensure_started()
+            raw = self._request("account/rateLimits/read", {}, timeout_sec=15.0)
+            rl = raw.get("rateLimits") or {}
+            primary = rl.get("primary") or None
+            secondary = rl.get("secondary") or None
+            reset_credits = raw.get("rateLimitResetCredits") or {}
+
+            def _fmt_window(win: dict[str, Any] | None) -> dict[str, Any] | None:
+                if not isinstance(win, dict):
+                    return None
+                used = int(win.get("usedPercent") or 0)
+                return {
+                    "used_percent": max(0, min(100, used)),
+                    "remaining_percent": max(0, min(100, 100 - used)),
+                    "window_minutes": int(win.get("windowDurationMins") or 0),
+                    "resets_at": win.get("resetsAt"),
+                }
+
+            payload: dict[str, Any] = {
+                "available": bool(primary or secondary),
+                "mode": "chatgpt_official",
+                "ordinary_usage_allowed": bool(raw.get("ordinaryUsageAllowed", True)),
+                "plan_type": rl.get("planType") or self._account.get("planType"),
+                "primary": _fmt_window(primary),
+                "secondary": _fmt_window(secondary),
+                "reset_credits_available": int(reset_credits.get("availableCount") or 0),
+                "fetched_at": int(time.time()),
+            }
+        except (OSError, RuntimeError) as exc:
+            payload = {
+                "available": False,
+                "mode": "unavailable",
+                "reason": str(exc),
+                "primary": None,
+                "secondary": None,
+                "plan_type": self._account.get("planType"),
+                "reset_credits_available": 0,
+            }
+
+        with self._state_lock:
+            if payload.get("available") or self._quota_cache is None:
+                self._quota_cache = (now, payload)
+        self._save_quota_disk_cache(payload)
+        return dict(payload)
+
+    def get_rate_limits(self, *, force: bool = False) -> dict[str, Any]:
+        """Read official 5h/weekly rate limits (plus optional DeepSeek balance when enabled)."""
+        ds_holder: dict[str, Any] = {}
+        ds_thread: threading.Thread | None = None
+        if self.settings.get_bool("show_deepseek_balance", True):
+            def _fetch_ds() -> None:
+                try:
+                    ds_holder["balance"] = self.providers.get_deepseek_balance()
+                except Exception as exc:
+                    ds_holder["balance"] = {"available": False, "configured": False, "reason": str(exc)}
+            ds_thread = threading.Thread(target=_fetch_ds, daemon=True)
+            ds_thread.start()
+
+        def _attach_ds(payload: dict[str, Any]) -> dict[str, Any]:
+            if ds_thread is not None:
+                ds_thread.join(timeout=13.0)
+                if "balance" in ds_holder:
+                    payload["deepseek_balance"] = ds_holder["balance"]
+            return payload
+
+        now = time.monotonic()
+        if self._allow_api_key():
+            return _attach_ds(self.get_cached_rate_limits() or {})
+
+        with self._state_lock:
+            cached = self._quota_cache
+            refreshing = self._quota_refreshing
+
+        if not force and cached is not None:
+            age = now - cached[0]
+            if age < 60.0:
+                return _attach_ds(dict(cached[1]))
+            # Stale-While-Revalidate: return cached immediately and refresh asynchronously
+            if not refreshing:
+                with self._state_lock:
+                    self._quota_refreshing = True
+
+                def _bg_refresh() -> None:
+                    try:
+                        self._fetch_rate_limits_live()
+                    finally:
+                        with self._state_lock:
+                            self._quota_refreshing = False
+
+                threading.Thread(target=_bg_refresh, daemon=True).start()
+            return _attach_ds(dict(cached[1]))
+
+        return _attach_ds(self._fetch_rate_limits_live())

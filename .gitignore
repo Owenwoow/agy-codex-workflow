@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.venv/
+venv/
+
+# Node / UI dependencies
+node_modules/
+npm-debug.log*
+
+# Local workflow diagram previews
+/docs/archive/v*/previews/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak

@@ -1,0 +1,12 @@
+{
+  "name": "agy-codex-workflow",
+  "displayName": "AGY × Codex Control Plane",
+  "version": "5.0.0",
+  "description": "All-in-one Antigravity + local official Codex requirement-driven workflow control plane: zero auto-start auth lock, pure requirement handoff, live monitor sidebar, global manager, and inline dispatch cards.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "/dev-ask 先帮我聊清这个开发需求并产出纯粹的需求规格单",
+    "/team 开启需求驱动协作，将确认好的需求直接交给 Codex 自主实现",
+    "/team-review 对当前代码改动执行一次只读安全与逻辑终审"
+  ]
+}

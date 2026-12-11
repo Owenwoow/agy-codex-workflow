@@ -1,0 +1,257 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mxfile host="app.diagrams.net" modified="2026-12-09T18:15:00.000Z" agent="Antigravity" version="24.7.17" type="device">
+  <diagram id="workflow-v4" name="Antigravity-Codex-v4">
+    <mxGraphModel dx="1560" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2160" pageHeight="1340" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="hdr_title" value="&lt;b&gt;Antigravity + Codex 双 Agent 开发控制流（v4 · 显式授权锁 &amp;amp; 结构化派单闭环）&lt;/b&gt;" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=22;fontColor=#0F172A;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="36" y="14" width="1520" height="34" as="geometry" />
+        </mxCell>
+        <mxCell id="hdr_sub" value="绝对零自启动（仅自然语言明示 / /team / /team-review 放行） ｜ 协议 A 结构化 brief 硬门禁 + 磁盘路径验真 ｜ 自动编译可读 Markdown ｜ 冲突熔断 + 事后 Scope 越界审计" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=12;fontColor=#64748B;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="36" y="50" width="2060" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="grp_ctrl" value="All-in-One 插件总控层（agy-codex-workflow v4 · 懒加载零自启动 · 策略下发 ▼ / 授权与审计事件上行 ▲）" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;dashPattern=6 4;fillColor=#F0FDFA;strokeColor=#0D9488;strokeWidth=1.5;verticalAlign=top;spacingTop=6;fontSize=11.5;fontStyle=1;fontColor=#115E59;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="36" y="94" width="2088" height="102" as="geometry" />
+        </mxCell>
+        <mxCell id="grp_exec" value="④ 执行引擎区（按图施工 + 派前快照）" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;dashPattern=6 4;fillColor=#FAF8FF;strokeColor=#A78BFA;strokeWidth=1.5;verticalAlign=top;spacingTop=6;fontSize=11.5;fontStyle=1;fontColor=#5B21B6;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="932" y="384" width="330" height="308" as="geometry" />
+        </mxCell>
+        <mxCell id="cp1" value="&lt;b&gt;AGY × Codex Manager（左侧全局总控台）&lt;/b&gt;&lt;br/&gt;&lt;font style='font-size:11px;color:#334155'&gt;授权与派单门禁（显式授权锁 / Brief 门禁 / 派前确认 / 锚点验真 / 越界审计）· 并发/水位/模型/Git 热调&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ECFDF5;strokeColor=#059669;strokeWidth=1.5;fontSize=12.5;fontColor=#065F46;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="54" y="124" width="668" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="cp2" value="&lt;b&gt;Codex Live（右侧实时监控台）&lt;/b&gt;&lt;br/&gt;&lt;font style='font-size:11px;color:#334155'&gt;并发切换 · 授权来源与规格/越界徽章 · 结构化可读 Markdown Brief 抽屉（可切原文复制）· 实时步骤流&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ECFDF5;strokeColor=#059669;strokeWidth=1.5;fontSize=12.5;fontColor=#065F46;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="746" y="124" width="668" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="cp3" value="&lt;b&gt;内联派发条 + 底层硬门禁引擎（brief_guard + ${PLUGIN_DATA}）&lt;/b&gt;&lt;br/&gt;&lt;font style='font-size:11px;color:#334155'&gt;默认懒加载不自启动 · Auth/Brief 双硬门禁 · 派发前临时索引 Git 快照 · 事后自动 Scope 越界审计&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ECFDF5;strokeColor=#059669;strokeWidth=1.5;fontSize=12.5;fontColor=#065F46;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="1438" y="124" width="668" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="n1" value="&lt;b&gt;① 提需求 / 建档&lt;/b&gt;&lt;br/&gt;&lt;font style='font-size:11px;color:#475569'&gt;新项目先 /dev-init&lt;br/&gt;大白话说清目标&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#F5F6F8;strokeColor=#64748B;strokeWidth=1.5;fontSize=12.5;fontColor=#0F172A;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="36" y="384" width="148" height="86" as="geometry" />
+        </mxCell>
+        <mxCell id="n2" value="&lt;b&gt;② /dev-ask 澄清&lt;/b&gt;&lt;br/&gt;&lt;font style='font-size:11px;color:#334155'&gt;先查代码 · ask_question 点选&lt;br/&gt;锁定取舍 / 已排除方案&lt;br/&gt;只问不改 · 出锁定需求单&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#EEF5FF;strokeColor=#3B82F6;strokeWidth=1.5;fontSize=12.5;fontColor=#1E3A8A;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="186" y="546" width="174" height="96" as="geometry" />
+        </mxCell>
+        <mxCell id="n3a" value="&lt;b&gt;③A /dev-task 纯单兵执行&lt;/b&gt;&lt;br/&gt;&lt;font style='font-size:11px;color:#334155'&gt;AGY + research / browser 独立完成&lt;br/&gt;严禁自启动配置或偷调任何 codex_* 工具&lt;br/&gt;默认路径 · 0 Codex 额度消耗&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#EEF5FF;strokeColor=#3B82F6;strokeWidth=1.5;fontSize=12.5;fontColor=#1E3A8A;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="610" y="238" width="270" height="102" as="geometry" />
+        </mxCell>
+        <mxCell id="n3b" value="&lt;b&gt;③B 控制者调研 &amp; 编译 brief&lt;/b&gt;&lt;br/&gt;&lt;font style='font-size:11px;color:#334155'&gt;热读策略（授权锁/门禁/确认时机）&lt;br/&gt;亲自查代码核实锚点、范例、契约与命令&lt;br/&gt;填 user_authorization + 结构化 brief&lt;br/&gt;命中 brief_confirm_mode → 先亮摘要拍板&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#EEF5FF;strokeColor=#3B82F6;strokeWidth=1.5;fontSize=12.5;fontColor=#1E3A8A;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="610" y="376" width="256" height="140" as="geometry" />
+        </mxCell>
+        <mxCell id="n_gate" value="&lt;b&gt;MCP Server 硬门禁 &amp; 编译器&lt;/b&gt;&lt;br/&gt;&lt;font style='font-size:11px;color:#334155'&gt;① Auth Gate：校验显式用户授权摘录&lt;br/&gt;② Brief Gate：完整性 + 磁盘锚点验真&lt;br/&gt;③ 拦截无理由通配 Scope 与空泛占位符&lt;br/&gt;④ 编译整洁可读 Markdown + 注入红线&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ECFDF5;strokeColor=#059669;strokeWidth=2;fontSize=12.5;fontColor=#065F46;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="610" y="558" width="256" height="144" as="geometry" />
+        </mxCell>
+        <mxCell id="c0" value="&lt;b&gt;AGY 并行支线（文件零重叠才开）&lt;/b&gt;&lt;br/&gt;&lt;font style='font-size:11px;color:#334155'&gt;文档 / 配置 / UI 壳子 / 辅助测试同步推进&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#EEF5FF;strokeColor=#3B82F6;strokeWidth=1.5;fontSize=12.5;fontColor=#1E3A8A;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="948" y="418" width="298" height="56" as="geometry" />
+        </mxCell>
+        <mxCell id="c1" value="&lt;b&gt;主力编码 / 重构 / 单测（可多开）&lt;/b&gt;&lt;br/&gt;&lt;font style='font-size:11px;color:#475569'&gt;Codex · sol (high) · 水位≥40% 最多 2 路&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#F4F0FF;strokeColor=#7C3AED;strokeWidth=1.5;fontSize=12.5;fontColor=#4C1D95;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="948" y="484" width="298" height="56" as="geometry" />
+        </mxCell>
+        <mxCell id="c2" value="&lt;b&gt;核心攻坚 / 前端突破 / 失败升档&lt;/b&gt;&lt;br/&gt;&lt;font style='font-size:11px;color:#475569'&gt;Codex · astra (high)（默认禁双 astra）&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#F4F0FF;strokeColor=#7C3AED;strokeWidth=1.5;fontSize=12.5;fontColor=#4C1D95;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="948" y="550" width="298" height="56" as="geometry" />
+        </mxCell>
+        <mxCell id="c3" value="&lt;b&gt;冲突熔断上报 &amp; 视觉出图&lt;/b&gt;&lt;br/&gt;&lt;font style='font-size:11px;color:#475569'&gt;代码与规格冲突立即停下报「受阻熔断」&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#F4F0FF;strokeColor=#7C3AED;strokeWidth=1.5;fontSize=12.5;fontColor=#4C1D95;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="948" y="616" width="298" height="56" as="geometry" />
+        </mxCell>
+        <mxCell id="n_audit" value="&lt;b&gt;⑤A 自动 Scope 越界审计&lt;/b&gt;&lt;br/&gt;&lt;font style='font-size:11px;color:#334155'&gt;比对 changed_files vs 白/黑名单&lt;br/&gt;命中越界/禁改 → 标红告警&lt;br/&gt;同步写入返回结果与 UI 徽章&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ECFDF5;strokeColor=#059669;strokeWidth=1.5;fontSize=12.5;fontColor=#065F46;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="1306" y="388" width="212" height="96" as="geometry" />
+        </mxCell>
+        <mxCell id="n5" value="&lt;b&gt;⑤B /team-review 二审&lt;/b&gt;&lt;br/&gt;&lt;font style='font-size:11px;color:#475569'&gt;review_brief 只读安全/逻辑审&lt;br/&gt;≤5 条硬问题 · 也可审 AGY&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#F4F0FF;strokeColor=#7C3AED;strokeWidth=1.5;fontSize=12.5;fontColor=#4C1D95;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="1318" y="634" width="188" height="86" as="geometry" />
+        </mxCell>
+        <mxCell id="n6" value="&lt;b&gt;⑥ 逐条 AC 验收 &amp; 交叉审&lt;/b&gt;&lt;br/&gt;&lt;font style='font-size:11px;color:#334155'&gt;核查 scope_audit + [AC-1..N] diff&lt;br/&gt;本地单测 + browser / remote-ops&lt;br/&gt;不达标走 rework_brief 精准纠偏&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#EEF5FF;strokeColor=#3B82F6;strokeWidth=1.5;fontSize=12.5;fontColor=#1E3A8A;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="1590" y="240" width="216" height="110" as="geometry" />
+        </mxCell>
+        <mxCell id="n7" value="&lt;b&gt;⑦ 授权提交 &amp; 退单兵&lt;/b&gt;&lt;br/&gt;&lt;font style='font-size:11px;color:#475569'&gt;确认 commit / push&lt;br/&gt;核验清场收尾&lt;br/&gt;收尾敲 /solo&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#F5F6F8;strokeColor=#64748B;strokeWidth=1.5;fontSize=12.5;fontColor=#0F172A;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="1986" y="245" width="138" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="g1" value="&lt;b&gt;需求清楚？&lt;/b&gt;&lt;br/&gt;&lt;font style='font-size:10px;color:#78350F'&gt;明确 / 模糊&lt;/font&gt;" style="rhombus;whiteSpace=wrap;html=1;fillColor=#FFFBEB;strokeColor=#D97706;strokeWidth=1.5;fontSize=12;fontColor=#92400E;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="214" y="377" width="116" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="g_auth" value="&lt;b&gt;显式授权 Codex？&lt;/b&gt;&lt;br/&gt;&lt;font style='font-size:10px;color:#7F1D1D'&gt;禁自启动 · 双白名单&lt;/font&gt;" style="rhombus;whiteSpace=wrap;html=1;fillColor=#FEF2F2;strokeColor=#DC2626;strokeWidth=2;fontSize=12;fontColor=#991B1B;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="384" y="369" width="156" height="116" as="geometry" />
+        </mxCell>
+        <mxCell id="g_risk" value="&lt;b&gt;高危 / 安全？&lt;/b&gt;&lt;br/&gt;&lt;font style='font-size:10px;color:#78350F'&gt;按风险分级审&lt;/font&gt;" style="rhombus;whiteSpace=wrap;html=1;fillColor=#FFFBEB;strokeColor=#D97706;strokeWidth=1.5;fontSize=12;fontColor=#92400E;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="1348" y="514" width="128" height="94" as="geometry" />
+        </mxCell>
+        <mxCell id="g5" value="&lt;b&gt;你验收通过？&lt;/b&gt;&lt;br/&gt;&lt;font style='font-size:10px;color:#78350F'&gt;满意 / 返工&lt;/font&gt;" style="rhombus;whiteSpace=wrap;html=1;fillColor=#FFFBEB;strokeColor=#D97706;strokeWidth=1.5;fontSize=12;fontColor=#92400E;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="1838" y="245" width="116" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="n_handoff" value="&lt;b style='font-size:13px;color:#991B1B'&gt;跨会话 / 断额度接力区（/dev-handoff · Manager 断点页签可视）&lt;/b&gt;&lt;hr style='border:0;border-top:1px solid #FECACA;margin:6px 0;'/&gt;&lt;b style='color:#991B1B'&gt;什么时候用：&lt;/b&gt;要换新会话 · AGY 突发断额度 · 切到 Codex 独立续做&lt;br/&gt;&lt;b style='color:#991B1B'&gt;统一断点单：&lt;/b&gt;~/.agents/handoffs/&lt;项目名&gt;/ACTIVE.md（不污染业务 Git）&lt;br/&gt;&lt;b style='color:#991B1B'&gt;无损承接：&lt;/b&gt;保留已拍板取舍、已排除方案与未完成 [AC-N] 断点&lt;br/&gt;&lt;b style='color:#991B1B'&gt;无缝切棒：&lt;/b&gt;AGY 断电 → 开 Codex 读 ACTIVE.md 续做；恢复后切回验收&lt;br/&gt;&lt;b style='color:#991B1B'&gt;纯聊背景：&lt;/b&gt;只需带背景开新会话而不动手时，直接敲 /dev-background" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=12;arcSize=8;fillColor=#FEF2F2;strokeColor=#DC2626;strokeWidth=1.5;fontSize=11.5;fontColor=#334155;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="1616" y="492" width="508" height="228" as="geometry" />
+        </mxCell>
+        <mxCell id="e1" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#475569;strokeWidth=1.8;endArrow=classic;endFill=1;fontSize=11;fontStyle=1;fontColor=#475569;fontFamily=Microsoft YaHei;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="184" y="427" as="sourcePoint" />
+            <mxPoint x="214" y="427" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e2" value="清楚" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#16A34A;strokeWidth=1.8;endArrow=classic;endFill=1;fontSize=11;fontStyle=1;fontColor=#16A34A;fontFamily=Microsoft YaHei;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="330" y="427" as="sourcePoint" />
+            <mxPoint x="384" y="427" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e3" value="模糊 / 多条" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#D97706;strokeWidth=1.8;endArrow=classic;endFill=1;fontSize=11;fontStyle=1;fontColor=#D97706;fontFamily=Microsoft YaHei;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="272" y="477" as="sourcePoint" />
+            <mxPoint x="272" y="546" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e4" value="锁定需求单" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#16A34A;strokeWidth=1.8;endArrow=classic;endFill=1;fontSize=11;fontStyle=1;fontColor=#16A34A;fontFamily=Microsoft YaHei;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="360" y="594" as="sourcePoint" />
+            <mxPoint x="462" y="485" as="targetPoint" />
+            <Array as="points">
+              <mxPoint x="462" y="594" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e5" value="默认单兵（严禁自启动）" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#3B82F6;strokeWidth=1.8;endArrow=classic;endFill=1;fontSize=11;fontStyle=1;fontColor=#3B82F6;fontFamily=Microsoft YaHei;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="462" y="369" as="sourcePoint" />
+            <mxPoint x="610" y="289" as="targetPoint" />
+            <Array as="points">
+              <mxPoint x="462" y="289" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e6" value="自然语言明示&lt;br/&gt;或 /team" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#DC2626;strokeWidth=1.8;endArrow=classic;endFill=1;fontSize=11;fontStyle=1;fontColor=#DC2626;fontFamily=Microsoft YaHei;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="540" y="427" as="sourcePoint" />
+            <mxPoint x="610" y="427" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e7_down" value="送检 brief&lt;br/&gt;+ 授权凭证" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#059669;strokeWidth=1.8;endArrow=classic;endFill=1;fontSize=11;fontStyle=1;fontColor=#059669;fontFamily=Microsoft YaHei;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="706" y="516" as="sourcePoint" />
+            <mxPoint x="706" y="558" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e7_rej" value="拦截打回&lt;br/&gt;（0 Codex 耗）" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#DC2626;strokeWidth=1.8;endArrow=classic;endFill=1;fontSize=11;fontStyle=1;fontColor=#DC2626;fontFamily=Microsoft YaHei;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="776" y="558" as="sourcePoint" />
+            <mxPoint x="776" y="516" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e8" value="编译可读 MD&lt;br/&gt;放行施工" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#16A34A;strokeWidth=1.8;endArrow=classic;endFill=1;fontSize=11;fontStyle=1;fontColor=#16A34A;fontFamily=Microsoft YaHei;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="866" y="630" as="sourcePoint" />
+            <mxPoint x="932" y="536" as="targetPoint" />
+            <Array as="points">
+              <mxPoint x="900" y="630" />
+              <mxPoint x="900" y="536" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e10" value="Codex 耗尽 → AGY 接管" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#DC2626;strokeWidth=1.8;endArrow=classic;endFill=1;fontSize=11;fontStyle=1;fontColor=#DC2626;fontFamily=Microsoft YaHei;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="962" y="384" as="sourcePoint" />
+            <mxPoint x="880" y="314" as="targetPoint" />
+            <Array as="points">
+              <mxPoint x="962" y="314" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e11" value="单兵完成 → 进入验收（高危可手动 /team-review）" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#475569;strokeWidth=1.8;endArrow=classic;endFill=1;fontSize=11;fontStyle=1;fontColor=#475569;fontFamily=Microsoft YaHei;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="880" y="274" as="sourcePoint" />
+            <mxPoint x="1590" y="274" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e12" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#059669;strokeWidth=1.8;endArrow=classic;endFill=1;fontSize=11;fontStyle=1;fontColor=#059669;fontFamily=Microsoft YaHei;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1262" y="436" as="sourcePoint" />
+            <mxPoint x="1306" y="436" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e12b" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#475569;strokeWidth=1.8;endArrow=classic;endFill=1;fontSize=11;fontStyle=1;fontColor=#475569;fontFamily=Microsoft YaHei;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1412" y="484" as="sourcePoint" />
+            <mxPoint x="1412" y="514" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e13" value="否&lt;br/&gt;（常规免二审）" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#16A34A;strokeWidth=1.8;endArrow=classic;endFill=1;fontSize=11;fontStyle=1;fontColor=#16A34A;fontFamily=Microsoft YaHei;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1476" y="561" as="sourcePoint" />
+            <mxPoint x="1590" y="298" as="targetPoint" />
+            <Array as="points">
+              <mxPoint x="1546" y="561" />
+              <mxPoint x="1546" y="298" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e14" value="是（高危/安全）" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#7C3AED;strokeWidth=1.8;endArrow=classic;endFill=1;fontSize=11;fontStyle=1;fontColor=#7C3AED;fontFamily=Microsoft YaHei;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1412" y="608" as="sourcePoint" />
+            <mxPoint x="1412" y="634" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e15" value="有 [确定] 问题 / 越界 / 熔断 → 同线程发 rework_brief 精准纠偏（≤2 轮）" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#DC2626;strokeWidth=1.8;endArrow=classic;endFill=1;fontSize=11;fontStyle=1;fontColor=#DC2626;fontFamily=Microsoft YaHei;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1318" y="677" as="sourcePoint" />
+            <mxPoint x="738" y="702" as="targetPoint" />
+            <Array as="points">
+              <mxPoint x="1288" y="677" />
+              <mxPoint x="1288" y="744" />
+              <mxPoint x="738" y="744" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e16" value="通过" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#16A34A;strokeWidth=1.8;endArrow=classic;endFill=1;fontSize=11;fontStyle=1;fontColor=#16A34A;fontFamily=Microsoft YaHei;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1506" y="677" as="sourcePoint" />
+            <mxPoint x="1590" y="326" as="targetPoint" />
+            <Array as="points">
+              <mxPoint x="1564" y="677" />
+              <mxPoint x="1564" y="326" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e17" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#475569;strokeWidth=1.8;endArrow=classic;endFill=1;fontSize=11;fontStyle=1;fontColor=#475569;fontFamily=Microsoft YaHei;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1806" y="295" as="sourcePoint" />
+            <mxPoint x="1838" y="295" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e18" value="通过" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#16A34A;strokeWidth=1.8;endArrow=classic;endFill=1;fontSize=11;fontStyle=1;fontColor=#16A34A;fontFamily=Microsoft YaHei;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1954" y="295" as="sourcePoint" />
+            <mxPoint x="1986" y="295" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e19" value="⑥ 验收不通过 / 需求变更 → 回 ① 重新收敛或改派" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#2563EB;strokeWidth=1.8;dashed=1;dashPattern=6 4;endArrow=classic;endFill=1;fontSize=11;fontStyle=1;fontColor=#2563EB;fontFamily=Microsoft YaHei;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1896" y="245" as="sourcePoint" />
+            <mxPoint x="110" y="384" as="targetPoint" />
+            <Array as="points">
+              <mxPoint x="1896" y="216" />
+              <mxPoint x="110" y="216" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e20" value="存断点 /dev-handoff" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#2563EB;strokeWidth=1.8;dashed=1;dashPattern=6 4;endArrow=classic;endFill=1;fontSize=11;fontStyle=1;fontColor=#2563EB;fontFamily=Microsoft YaHei;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1696" y="350" as="sourcePoint" />
+            <mxPoint x="1696" y="492" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e21" value="恢复后切回验收" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#2563EB;strokeWidth=1.8;dashed=1;dashPattern=6 4;endArrow=classic;endFill=1;fontSize=11;fontStyle=1;fontColor=#2563EB;fontFamily=Microsoft YaHei;labelBackgroundColor=#FFFFFF;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1758" y="492" as="sourcePoint" />
+            <mxPoint x="1758" y="350" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="card1" value="&lt;b style='font-size:13px;color:#0F172A'&gt;如果这样 → 我该做什么？（v4 操作速查）&lt;/b&gt;&lt;hr style='border:0;border-top:1px solid #E2E8F0;margin:6px 0;'/&gt;&lt;b style='color:#1E3A8A'&gt;• 平时问答 / 常规开发（不想动 Codex）：&lt;/b&gt;&lt;span style='color:#475569'&gt;直接聊或敲 /dev-task：默认纯 AGY 单兵，四层授权锁严禁自启动配置或偷调 Codex&lt;/span&gt;&lt;br/&gt;&lt;b style='color:#1E3A8A'&gt;• 想法模糊 / 说不清细节 / 多条大需求：&lt;/b&gt;&lt;span style='color:#475569'&gt;敲 /dev-ask → 先查代码 + ask_question 交互点选，锁死取舍、已排除方案与不做项&lt;/span&gt;&lt;br/&gt;&lt;b style='color:#1E3A8A'&gt;• 自然语言临时指定 Codex 干某件事：&lt;/b&gt;&lt;span style='color:#475569'&gt;直接说“让 Codex 来改/查 X”：仅该次任务附带自然语言授权凭证放行，做完自动回单兵&lt;/span&gt;&lt;br/&gt;&lt;b style='color:#1E3A8A'&gt;• 多步协作 / 并行提速 / 前端大改：&lt;/b&gt;&lt;span style='color:#475569'&gt;敲 /team → 激活会话协作态，AGY 调研编译结构化 brief 并过门禁派单；收尾敲 /solo&lt;/span&gt;&lt;br/&gt;&lt;b style='color:#1E3A8A'&gt;• 高危安全二审 / 审 AGY 写的代码：&lt;/b&gt;&lt;span style='color:#475569'&gt;随时敲 /team-review → 仅本次只读调用 Codex（review_brief），最多报 5 条硬问题&lt;/span&gt;&lt;br/&gt;&lt;b style='color:#1E3A8A'&gt;• 调开关：授权锁 / 门禁 / 派前确认 / 并发：&lt;/b&gt;&lt;span style='color:#475569'&gt;打开左侧 AGY × Codex Manager「策略与设置 → 授权与派单门禁」热改即生效&lt;/span&gt;&lt;br/&gt;&lt;b style='color:#1E3A8A'&gt;• 审阅可读 Prompt / 抓偷懒 / 查越界：&lt;/b&gt;&lt;span style='color:#475569'&gt;看右侧 Codex Live 或内联条：授权来源、规格得分、越界标红与完整可读 Markdown 一目了然&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=12;arcSize=6;fillColor=#F8FAFC;strokeColor=#CBD5E1;strokeWidth=1.4;fontSize=11.5;fontColor=#334155;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="36" y="792" width="678" height="512" as="geometry" />
+        </mxCell>
+        <mxCell id="card2" value="&lt;b style='font-size:13px;color:#0F172A'&gt;v4 核心控制闭环：四层防自启动 × 协议 A 硬门禁 × 事后审计&lt;/b&gt;&lt;hr style='border:0;border-top:1px solid #E2E8F0;margin:6px 0;'/&gt;&lt;b style='color:#1E3A8A'&gt;• 防自启动四层铁律（默认强制开启）：&lt;/b&gt;&lt;span style='color:#475569'&gt;Rule 禁令 + 8 工具描述警告 + 服务端 user_authorization 凭证硬拦截 + UI 授权来源徽章&lt;/span&gt;&lt;br/&gt;&lt;b style='color:#1E3A8A'&gt;• 唯二显式授权白名单：&lt;/b&gt;&lt;span style='color:#475569'&gt;仅限①自然语言明确指定用 Codex 操作、②显式 /team 或 /team-review；其余情况 0 触发&lt;/span&gt;&lt;br/&gt;&lt;b style='color:#1E3A8A'&gt;• 协议 A：底层 JSON 强锁 · 展示 100% 可读：&lt;/b&gt;&lt;span style='color:#475569'&gt;AGY 必填结构化 brief（禁止裸 prompt）；Server 质检后自动编译为整洁中文 Markdown&lt;/span&gt;&lt;br/&gt;&lt;b style='color:#1E3A8A'&gt;• 反幻觉磁盘验真 + 反通配 Scope：&lt;/b&gt;&lt;span style='color:#475569'&gt;派发前实盘校验 code_anchors 路径存在；无理由写 * / . 或空泛占位符直接拒单（0 Codex 耗）&lt;/span&gt;&lt;br/&gt;&lt;b style='color:#1E3A8A'&gt;• 派前人工确认门（brief_confirm_mode）：&lt;/b&gt;&lt;span style='color:#475569'&gt;可在设置切换 off（自动直派）/ large_only（默认：大档先确认）/ always（每次写任务先确认）&lt;/span&gt;&lt;br/&gt;&lt;b style='color:#1E3A8A'&gt;• Codex 严格按图施工 + 冲突熔断：&lt;/b&gt;&lt;span style='color:#475569'&gt;严禁推翻已拍板取舍或采用已排除方案；代码与规格冲突立即报「受阻熔断」交回 AGY 裁决&lt;/span&gt;&lt;br/&gt;&lt;b style='color:#1E3A8A'&gt;• 事后 Scope 越界审计 + rework_brief 纠偏：&lt;/b&gt;&lt;span style='color:#475569'&gt;自动比对 changed_files 与白/黑名单抓越界；返工走结构化 rework_brief 精准修补（≤2 轮）&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=12;arcSize=6;fillColor=#F8FAFC;strokeColor=#CBD5E1;strokeWidth=1.4;fontSize=11.5;fontColor=#334155;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="738" y="792" width="708" height="512" as="geometry" />
+        </mxCell>
+        <mxCell id="card3" value="&lt;b style='font-size:13px;color:#0F172A'&gt;图例与 v4 对 v3 的核心升级（2026-12-09）&lt;/b&gt;&lt;hr style='border:0;border-top:1px solid #E2E8F0;margin:6px 0;'/&gt;• &lt;b&gt;绿青框&lt;/b&gt;：总控层 / 服务端硬门禁 / 越界审计 ｜ &lt;b&gt;蓝框&lt;/b&gt;：AGY 主导&lt;br/&gt;• &lt;b&gt;紫框&lt;/b&gt;：Codex 按图施工 / 二审 ｜ &lt;b&gt;灰框&lt;/b&gt;：用户动作 ｜ &lt;b&gt;红菱形&lt;/b&gt;：显式授权闸门&lt;br/&gt;• &lt;b&gt;绿线&lt;/b&gt;：质检放行/通过 ｜ &lt;b&gt;红线&lt;/b&gt;：授权/拦回/纠偏 ｜ &lt;b&gt;蓝虚线&lt;/b&gt;：验收回流/接力&lt;br/&gt;&lt;hr style='border:0;border-top:1px solid #E2E8F0;margin:6px 0;'/&gt;&lt;b&gt;v4 对 v3 的核心升级（授权锁 + 协议 A 硬闭环）&lt;/b&gt;&lt;br/&gt;&lt;span style='color:#475569'&gt;① 零自启动铁律：Rule + 8 工具警告 + 服务端 user_authorization 硬门禁&lt;br/&gt;② 唯二准入白名单：自然语言明示用 Codex 或显式 /team / /team-review&lt;br/&gt;③ 协议 A 结构化 brief：写任务必填规格，服务端实盘验真代码锚点路径&lt;br/&gt;④ 底层 JSON · 展示可读：自动编译整洁中文 Markdown + 注入未提交文件红线&lt;br/&gt;⑤ 派前确认进设置（off / large_only / always）+ Codex 冲突熔断上报&lt;br/&gt;⑥ 事后 Scope 越界审计 + rework_brief 精准纠偏 + UI 溯源徽章&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=12;arcSize=6;fillColor=#F8FAFC;strokeColor=#CBD5E1;strokeWidth=1.4;fontSize=11.5;fontColor=#334155;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="1470" y="792" width="654" height="512" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
